@@ -23,6 +23,25 @@ class NeoSTTransportError(NeoSTError):
     """The server process or its protocol transport failed."""
 
 
+class WaitTimeoutError(TimeoutError):
+    """Raised when ``run_until*`` reaches ``max_frames`` or its wall-clock deadline."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        observation: "Observation",
+        initial_observation: "Observation",
+        frames_advanced: int,
+        wall_timeout: bool,
+    ):
+        super().__init__(message)
+        self.observation = observation
+        self.initial_observation = initial_observation
+        self.frames_advanced = frames_advanced
+        self.wall_timeout = wall_timeout
+
+
 @dataclass(frozen=True)
 class Observation:
     frame: int
@@ -231,8 +250,14 @@ class NeoSTServer:
             raise ValueError("count must be 0..10000000")
         return self._observation(self._request(f"run {count}", timeout))
 
-    def observe(self) -> Observation:
-        return self._observation(self._request("observe"))
+    def observe(self, timeout: float | None = None) -> Observation:
+        return self._observation(self._request("observe", timeout))
+
+    @staticmethod
+    def _remaining_timeout(deadline: float | None) -> float | None:
+        if deadline is None:
+            return None
+        return deadline - time.monotonic()
 
     def run_until(
         self,
@@ -241,13 +266,14 @@ class NeoSTServer:
         step: int = 30,
         max_frames: int = 20_000,
         timeout: float | None = None,
+        initial: Observation | None = None,
     ) -> Observation:
         """Advance in ``step``-frame chunks until ``predicate(obs)`` is truthy.
 
-        Checks the current observation first so already-satisfied conditions
-        return immediately. Raises ``TimeoutError`` if ``max_frames`` (or
-        overall ``timeout``) is exhausted without satisfying ``predicate``; the
-        server connection remains open and usable.
+        Checks the current observation first (budgeted under ``timeout`` when
+        provided) so already-satisfied conditions return immediately. Raises
+        ``WaitTimeoutError`` (a ``TimeoutError`` subclass) if ``max_frames`` or
+        the overall ``timeout`` is exhausted without satisfying ``predicate``.
         """
         if not callable(predicate):
             raise TypeError("predicate must be callable")
@@ -263,30 +289,39 @@ class NeoSTServer:
                 raise ValueError("timeout must be positive")
             deadline = time.monotonic() + float(timeout)
 
-        obs = self.observe()
+        if initial is not None:
+            obs = initial
+        else:
+            obs = self.observe(timeout=self._remaining_timeout(deadline))
+        initial_obs = obs
         if predicate(obs):
             return obs
 
         advanced = 0
         while advanced < max_frames:
             chunk = min(step, max_frames - advanced)
-            call_timeout: float | None = None
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"run_until timed out after {advanced} frames "
-                        f"(frame={obs.frame}, screen={obs.screen})"
-                    )
-                call_timeout = remaining
+            call_timeout = self._remaining_timeout(deadline)
+            if call_timeout is not None and call_timeout <= 0:
+                raise WaitTimeoutError(
+                    f"run_until timed out after {advanced} frames "
+                    f"(frame={obs.frame}, screen={obs.screen})",
+                    observation=obs,
+                    initial_observation=initial_obs,
+                    frames_advanced=advanced,
+                    wall_timeout=True,
+                )
             obs = self.run_frames(chunk, timeout=call_timeout)
             advanced += chunk
             if predicate(obs):
                 return obs
 
-        raise TimeoutError(
+        raise WaitTimeoutError(
             f"predicate not satisfied within {max_frames} frames "
-            f"(frame={obs.frame}, screen={obs.screen})"
+            f"(frame={obs.frame}, screen={obs.screen})",
+            observation=obs,
+            initial_observation=initial_obs,
+            frames_advanced=advanced,
+            wall_timeout=False,
         )
 
     def run_until_stable(
@@ -296,12 +331,15 @@ class NeoSTServer:
         stable_steps: int = 2,
         max_frames: int = 2_000,
         timeout: float | None = None,
+        initial: Observation | None = None,
     ) -> Observation:
         """Advance in ``step``-frame increments until ``obs.screen`` stays unchanged.
 
         Requires ``stable_steps`` consecutive full ``step``-frame chunks whose
-        resulting framebuffer hash matches the previous observation. Raises
-        ``TimeoutError`` if ``max_frames`` (or ``timeout``) is exhausted first.
+        resulting framebuffer hash matches the previous observation. Shares one
+        deadline across the initial ``observe()`` and all frame chunks. Raises
+        ``WaitTimeoutError`` (a ``TimeoutError`` subclass) if ``max_frames`` or
+        ``timeout`` is exhausted first.
         """
         if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= 10_000_000:
             raise ValueError("step must be 1..10000000")
@@ -317,22 +355,27 @@ class NeoSTServer:
                 raise ValueError("timeout must be positive")
             deadline = time.monotonic() + float(timeout)
 
-        obs = self.observe()
+        if initial is not None:
+            obs = initial
+        else:
+            obs = self.observe(timeout=self._remaining_timeout(deadline))
+        initial_obs = obs
         prev_screen = obs.screen
         consecutive = 0
         advanced = 0
 
         while advanced < max_frames:
             chunk = min(step, max_frames - advanced)
-            call_timeout: float | None = None
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"run_until_stable timed out after {advanced} frames "
-                        f"(frame={obs.frame}, screen={obs.screen})"
-                    )
-                call_timeout = remaining
+            call_timeout = self._remaining_timeout(deadline)
+            if call_timeout is not None and call_timeout <= 0:
+                raise WaitTimeoutError(
+                    f"run_until_stable timed out after {advanced} frames "
+                    f"(frame={obs.frame}, screen={obs.screen})",
+                    observation=obs,
+                    initial_observation=initial_obs,
+                    frames_advanced=advanced,
+                    wall_timeout=True,
+                )
             obs = self.run_frames(chunk, timeout=call_timeout)
             advanced += chunk
             if chunk == step and obs.screen == prev_screen:
@@ -343,9 +386,73 @@ class NeoSTServer:
                 prev_screen = obs.screen
                 consecutive = 0
 
-        raise TimeoutError(
+        raise WaitTimeoutError(
             f"screen did not stabilize within {max_frames} frames "
-            f"(frame={obs.frame}, screen={obs.screen})"
+            f"(frame={obs.frame}, screen={obs.screen})",
+            observation=obs,
+            initial_observation=initial_obs,
+            frames_advanced=advanced,
+            wall_timeout=False,
+        )
+
+    def run_until_change(
+        self,
+        *,
+        step: int = 15,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+        initial: Observation | None = None,
+    ) -> Observation:
+        """Advance in ``step``-frame chunks until ``obs.screen`` differs from the starting screen.
+
+        Shares one deadline across the initial ``observe()`` and all frame
+        chunks. Raises ``WaitTimeoutError`` (a ``TimeoutError`` subclass) if
+        ``max_frames`` or overall ``timeout`` is exhausted without a change.
+        """
+        if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= 10_000_000:
+            raise ValueError("step must be 1..10000000")
+        if (isinstance(max_frames, bool) or not isinstance(max_frames, int) or
+                not 0 <= max_frames <= 10_000_000):
+            raise ValueError("max_frames must be 0..10000000")
+        deadline: float | None = None
+        if timeout is not None:
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
+                    not math.isfinite(timeout) or timeout <= 0):
+                raise ValueError("timeout must be positive")
+            deadline = time.monotonic() + float(timeout)
+
+        if initial is not None:
+            obs = initial
+        else:
+            obs = self.observe(timeout=self._remaining_timeout(deadline))
+        initial_obs = obs
+        initial_screen = obs.screen
+        advanced = 0
+
+        while advanced < max_frames:
+            chunk = min(step, max_frames - advanced)
+            call_timeout = self._remaining_timeout(deadline)
+            if call_timeout is not None and call_timeout <= 0:
+                raise WaitTimeoutError(
+                    f"run_until_change timed out after {advanced} frames "
+                    f"(frame={obs.frame}, screen={obs.screen})",
+                    observation=obs,
+                    initial_observation=initial_obs,
+                    frames_advanced=advanced,
+                    wall_timeout=True,
+                )
+            obs = self.run_frames(chunk, timeout=call_timeout)
+            advanced += chunk
+            if obs.screen != initial_screen:
+                return obs
+
+        raise WaitTimeoutError(
+            f"screen did not change within {max_frames} frames "
+            f"(frame={obs.frame}, screen={obs.screen})",
+            observation=obs,
+            initial_observation=initial_obs,
+            frames_advanced=advanced,
+            wall_timeout=False,
         )
 
     def play(self, script: str, timeout: float | None = None) -> Observation:

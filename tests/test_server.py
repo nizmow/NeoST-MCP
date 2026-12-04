@@ -15,6 +15,7 @@ from neost_mcp.core.server import (
     NeoSTServer,
     NeoSTTransportError,
     Observation,
+    WaitTimeoutError,
 )
 
 
@@ -107,19 +108,23 @@ class ObservationUnitTests(unittest.TestCase):
 
     def test_run_until_and_run_until_stable_logic(self):
         class StubServer:
+            _remaining_timeout = staticmethod(NeoSTServer._remaining_timeout)
             run_until = NeoSTServer.run_until
             run_until_stable = NeoSTServer.run_until_stable
+            run_until_change = NeoSTServer.run_until_change
 
             def __init__(self, screens: list[str]):
                 self._screens = screens
                 self.frame = 0
                 self.calls: list[int] = []
+                self.observe_timeouts: list[float | None] = []
 
             def _obs(self) -> Observation:
                 idx = min(len(self.calls), len(self._screens) - 1)
                 return Observation(frame=self.frame, screen=self._screens[idx])
 
-            def observe(self) -> Observation:
+            def observe(self, timeout=None) -> Observation:
+                self.observe_timeouts.append(timeout)
                 return self._obs()
 
             def run_frames(self, count: int, timeout=None) -> Observation:
@@ -165,6 +170,64 @@ class ObservationUnitTests(unittest.TestCase):
             s0.run_until_stable(step=0)
         with self.assertRaises(ValueError):
             s0.run_until_stable(stable_steps=0)
+
+        # run_until_change returns as soon as screen differs from starting frame.
+        s5 = StubServer(["a" * 16, "a" * 16, "b" * 16])
+        changed_obs = s5.run_until_change(step=15, max_frames=100)
+        self.assertEqual(changed_obs.screen, "b" * 16)
+        self.assertEqual(changed_obs.frame, 30)
+        self.assertEqual(s5.calls, [15, 15])
+
+        # run_until_change raises TimeoutError when screen never changes.
+        s6 = StubServer(["a" * 16])
+        with self.assertRaisesRegex(TimeoutError, "did not change"):
+            s6.run_until_change(step=10, max_frames=25)
+        self.assertEqual(s6.calls, [10, 10, 5])
+
+        with self.assertRaises(ValueError):
+            s0.run_until_change(step=0)
+        with self.assertRaises(ValueError):
+            s0.run_until_change(max_frames=-1)
+
+        # Overall timeout is passed down to the initial observe() call.
+        s7 = StubServer(["a" * 16, "b" * 16])
+        s7.run_until_change(step=15, max_frames=30, timeout=2.5)
+        self.assertEqual(len(s7.observe_timeouts), 1)
+        assert s7.observe_timeouts[0] is not None
+        self.assertGreater(s7.observe_timeouts[0], 0.0)
+        self.assertLessEqual(s7.observe_timeouts[0], 2.5)
+
+    def test_run_until_change_budgets_initial_observe_against_overall_timeout(self):
+        with tempfile.TemporaryDirectory(prefix="neost-observe-timeout-") as directory:
+            root = Path(directory)
+            output = create_output(None, parent=root, prefix="artifacts")
+            fake_server = root / "stalled_observe.py"
+            fake_server.write_text(
+                "import sys, time\n"
+                "line = sys.stdin.readline()\n"
+                "if line.strip() == 'hello':\n"
+                "    sys.stdout.write('ok fake-1.0\\n')\n"
+                "    sys.stdout.flush()\n"
+                "# Stall forever on the next command (observe)\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            server = NeoSTServer(
+                sys.executable,
+                root / "unused.rom",
+                output,
+                options=(str(fake_server),),
+                timeout=10.0,
+            )
+            proc = server._proc
+            assert proc is not None
+            started = time.monotonic()
+            with self.assertRaises(NeoSTTransportError):
+                server.run_until_change(step=15, max_frames=2000, timeout=0.2)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 2.0)
+            self.assertTrue(server.closed)
+            self.assertIsNotNone(proc.poll())
 
 
 class NeoSTServerTests(unittest.TestCase):
@@ -288,11 +351,7 @@ class NeoSTServerTests(unittest.TestCase):
     def test_run_until_and_run_until_stable_against_real_emutos(self):
         server = self.start(timeout=60.0)
         initial = server.observe()
-        changed = server.run_until(
-            lambda obs: obs.screen != initial.screen,
-            step=15,
-            max_frames=600,
-        )
+        changed = server.run_until_change(step=15, max_frames=600)
         self.assertGreater(changed.frame, 0)
         self.assertNotEqual(changed.screen, initial.screen)
 

@@ -6,6 +6,7 @@ import atexit
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import math
 import os
 from pathlib import Path
 import secrets
@@ -27,7 +28,13 @@ from .core.common import (
 )
 from .core.host import NeoSTHost, _validate_options
 from .core.image import DiskImage
-from .core.server import NeoSTError, NeoSTServer, NeoSTTransportError, Observation
+from .core.server import (
+    NeoSTError,
+    NeoSTServer,
+    NeoSTTransportError,
+    Observation,
+    WaitTimeoutError,
+)
 from .keymap import parse_key, send_events, type_text
 
 T = TypeVar("T")
@@ -757,6 +764,97 @@ class SessionManager:
             lambda record: record.host.run_frames(count, timeout=timeout),
         )
 
+    def _validate_step_bounds(
+        self,
+        *,
+        step: int,
+        max_frames: int,
+        stable_steps: int | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        if (isinstance(step, bool) or not isinstance(step, int) or
+                not 1 <= step <= self.config.max_run_frames):
+            raise ValueError(f"step must be 1..{self.config.max_run_frames}")
+        if stable_steps is not None:
+            if isinstance(stable_steps, bool) or not isinstance(stable_steps, int) or stable_steps < 1:
+                raise ValueError("stable_steps must be >= 1")
+        if (isinstance(max_frames, bool) or not isinstance(max_frames, int) or
+                not 0 <= max_frames <= self.config.max_run_frames):
+            raise ValueError(f"max_frames must be 0..{self.config.max_run_frames}")
+        if timeout is not None:
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
+                    not math.isfinite(timeout) or timeout <= 0):
+                raise ValueError("timeout must be positive")
+
+    @staticmethod
+    def _budgeted_observe(
+        record: SessionRecord, deadline: float | None
+    ) -> Observation:
+        if deadline is None:
+            return record.host.server.observe()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out before initial observation")
+        return record.host.server.observe(timeout=remaining)
+
+    def _run_until_stable_locked(
+        self,
+        record: SessionRecord,
+        *,
+        step: int,
+        stable_steps: int,
+        max_frames: int,
+        timeout: float | None,
+    ) -> dict[str, object]:
+        deadline = time.monotonic() + float(timeout) if timeout is not None else None
+        start_obs = self._budgeted_observe(record, deadline)
+        record.last_observation = start_obs
+        remaining: float | None = None
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WaitTimeoutError(
+                    f"run_until_stable timed out after 0 frames "
+                    f"(frame={start_obs.frame}, screen={start_obs.screen})",
+                    observation=start_obs,
+                    initial_observation=start_obs,
+                    frames_advanced=0,
+                    wall_timeout=True,
+                )
+        try:
+            obs = record.host.run_until_stable(
+                step=step,
+                stable_steps=stable_steps,
+                max_frames=max_frames,
+                timeout=remaining,
+                initial=start_obs,
+            )
+        except WaitTimeoutError as error:
+            record.last_observation = error.observation
+            if error.wall_timeout:
+                raise
+            return {
+                "stable": False,
+                "frames_advanced": error.frames_advanced,
+                **error.observation.to_dict(),
+            }
+        except TimeoutError as error:
+            if "did not stabilize" not in str(error):
+                raise
+            obs = record.host.server.observe()
+            record.last_observation = obs
+            return {
+                "stable": False,
+                "frames_advanced": max(0, obs.frame - start_obs.frame),
+                **obs.to_dict(),
+            }
+        record.last_observation = obs
+        return {
+            "stable": True,
+            "frames_advanced": max(0, obs.frame - start_obs.frame),
+            **obs.to_dict(),
+        }
+
     def run_until_stable(
         self,
         session_id: str,
@@ -767,46 +865,98 @@ class SessionManager:
         timeout: float | None = None,
     ) -> dict[str, object]:
         """Advance in chunks until the framebuffer hash stabilizes or ``max_frames`` is reached."""
-        if (isinstance(step, bool) or not isinstance(step, int) or
-                not 1 <= step <= self.config.max_run_frames):
-            raise ValueError(f"step must be 1..{self.config.max_run_frames}")
-        if isinstance(stable_steps, bool) or not isinstance(stable_steps, int) or stable_steps < 1:
-            raise ValueError("stable_steps must be >= 1")
-        if (isinstance(max_frames, bool) or not isinstance(max_frames, int) or
-                not 0 <= max_frames <= self.config.max_run_frames):
-            raise ValueError(f"max_frames must be 0..{self.config.max_run_frames}")
+        self._validate_step_bounds(
+            step=step, stable_steps=stable_steps, max_frames=max_frames, timeout=timeout
+        )
+        return self.execute(
+            session_id,
+            lambda record: self._run_until_stable_locked(
+                record,
+                step=step,
+                stable_steps=stable_steps,
+                max_frames=max_frames,
+                timeout=timeout,
+            ),
+        )
 
-        def _step(record: SessionRecord) -> dict[str, object]:
-            start_frame = (
-                record.last_observation.frame
-                if record.last_observation is not None
-                else record.host.server.observe().frame
-            )
-            try:
-                obs = record.host.run_until_stable(
-                    step=step,
-                    stable_steps=stable_steps,
-                    max_frames=max_frames,
-                    timeout=timeout,
+    def _run_until_change_locked(
+        self,
+        record: SessionRecord,
+        *,
+        step: int,
+        max_frames: int,
+        timeout: float | None,
+    ) -> dict[str, object]:
+        deadline = time.monotonic() + float(timeout) if timeout is not None else None
+        start_obs = self._budgeted_observe(record, deadline)
+        record.last_observation = start_obs
+        remaining: float | None = None
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WaitTimeoutError(
+                    f"run_until_change timed out after 0 frames "
+                    f"(frame={start_obs.frame}, screen={start_obs.screen})",
+                    observation=start_obs,
+                    initial_observation=start_obs,
+                    frames_advanced=0,
+                    wall_timeout=True,
                 )
-            except TimeoutError as error:
-                obs = record.host.server.observe()
-                record.last_observation = obs
-                if "did not stabilize" in str(error):
-                    return {
-                        "stable": False,
-                        "frames_advanced": max(0, obs.frame - start_frame),
-                        **obs.to_dict(),
-                    }
+        try:
+            obs = record.host.run_until_change(
+                step=step,
+                max_frames=max_frames,
+                timeout=remaining,
+                initial=start_obs,
+            )
+        except WaitTimeoutError as error:
+            record.last_observation = error.observation
+            if error.wall_timeout:
                 raise
+            return {
+                "changed": False,
+                "initial_screen": start_obs.screen,
+                "frames_advanced": error.frames_advanced,
+                **error.observation.to_dict(),
+            }
+        except TimeoutError as error:
+            if "did not change" not in str(error):
+                raise
+            obs = record.host.server.observe()
             record.last_observation = obs
             return {
-                "stable": True,
-                "frames_advanced": max(0, obs.frame - start_frame),
+                "changed": False,
+                "initial_screen": start_obs.screen,
+                "frames_advanced": max(0, obs.frame - start_obs.frame),
                 **obs.to_dict(),
             }
+        record.last_observation = obs
+        return {
+            "changed": True,
+            "initial_screen": start_obs.screen,
+            "frames_advanced": max(0, obs.frame - start_obs.frame),
+            **obs.to_dict(),
+        }
 
-        return self.execute(session_id, _step)
+    def run_until_change(
+        self,
+        session_id: str,
+        *,
+        step: int = 15,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        """Advance in chunks until the framebuffer hash changes or ``max_frames`` is reached."""
+        self._validate_step_bounds(step=step, max_frames=max_frames, timeout=timeout)
+        return self.execute(
+            session_id,
+            lambda record: self._run_until_change_locked(
+                record,
+                step=step,
+                max_frames=max_frames,
+                timeout=timeout,
+            ),
+        )
 
     def observe(self, session_id: str) -> Observation:
         return self.execute(session_id, lambda record: record.host.server.observe())

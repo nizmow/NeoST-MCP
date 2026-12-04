@@ -105,7 +105,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 
 ---
 
-## MCP Tool Reference (34 Tools)
+## MCP Tool Reference (35 Tools)
 
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
@@ -119,7 +119,8 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | Tool | Description |
 |---|---|
 | `run_frames` | Advance `count` frames (bounded by `max_run_frames`) and return `Observation` |
-| `run_until_stable` | Advance in `step`-frame chunks until screen hash stays unchanged for `stable_steps` steps |
+| `run_until_stable` | Advance in `step`-frame chunks until screen hash stays unchanged for `stable_steps` steps (optional `return_image=True` PNG) |
+| `run_until_change` | Advance in `step`-frame chunks until screen hash differs from the starting frame (optional `return_image=True` PNG) |
 | `observe` | Query current `Observation` (`frame`, `screen` hash, optional `ram` hash and `probes`) |
 | `save_state` | Snapshot machine RAM/device state to an in-memory slot (does **not** snapshot disk media) |
 | `load_state` | Restore machine RAM/device state from an in-memory slot |
@@ -177,7 +178,7 @@ NeoST-MCP keeps a strict two-layer separation so CI and regression scripts can i
 
 ```text
 MCP Client (Antigravity / Claude / Cursor / etc.)
-  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 34 tools)
+  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 35 tools)
        ├─ neost_mcp/sessions.py  Multi-session manager, per-session locks, idle reaper, disk guard
        ├─ neost_mcp/keymap.py    Atari ST IKBD scancode tables (us, uk, de) + named keys/chords
        ├─ neost_mcp/config.py    Zero-config defaults + TOML config + env overrides + profiles

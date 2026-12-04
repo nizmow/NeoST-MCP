@@ -12,7 +12,12 @@ import unittest
 from unittest import mock
 
 from neost_mcp.config import Config
-from neost_mcp.core.server import NeoSTError, NeoSTTransportError, Observation
+from neost_mcp.core.server import (
+    NeoSTError,
+    NeoSTTransportError,
+    Observation,
+    WaitTimeoutError,
+)
 from neost_mcp.sessions import (
     DiskGuardError,
     SessionClosedError,
@@ -55,7 +60,8 @@ class FakeServer:
     def _obs(self) -> Observation:
         return Observation(frame=self.frame, screen=f"{self.frame:016x}")
 
-    def observe(self) -> Observation:
+    def observe(self, timeout=None) -> Observation:
+        self.events.append(("observe", timeout))
         return self._obs()
 
     def run_frames(self, count: int, timeout=None) -> Observation:
@@ -64,9 +70,17 @@ class FakeServer:
         return self._obs()
 
     def run_until_stable(self, *, step: int = 15, stable_steps: int = 2,
-                         max_frames: int = 2_000, timeout=None) -> Observation:
+                         max_frames: int = 2_000, timeout=None,
+                         initial=None) -> Observation:
         self.frame += step * stable_steps
-        self.events.append(("run_until_stable", step, stable_steps, max_frames))
+        self.events.append(("run_until_stable", step, stable_steps, max_frames, timeout, initial))
+        return self._obs()
+
+    def run_until_change(self, *, step: int = 15,
+                         max_frames: int = 2_000, timeout=None,
+                         initial=None) -> Observation:
+        self.frame += step
+        self.events.append(("run_until_change", step, max_frames, timeout, initial))
         return self._obs()
 
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
@@ -144,14 +158,71 @@ class SessionManagerTests(unittest.TestCase):
 
             # Reaching max_frames without stabilizing returns stable=False and keeps session alive.
             server = FakeServer.instances[-1]
-            def never_stabilize(*, step=15, stable_steps=2, max_frames=2000, timeout=None):
+            def never_stabilize(*, step=15, stable_steps=2, max_frames=2000, timeout=None, initial=None):
+                start = initial or server._obs()
                 server.frame += max_frames
-                raise TimeoutError(f"screen did not stabilize within {max_frames} frames")
+                end = server._obs()
+                raise WaitTimeoutError(
+                    f"screen did not stabilize within {max_frames} frames",
+                    observation=end,
+                    initial_observation=start,
+                    frames_advanced=max_frames,
+                    wall_timeout=False,
+                )
             server.run_until_stable = never_stabilize
+            server.events.clear()
             unstable = manager.run_until_stable(sid, step=10, stable_steps=2, max_frames=50)
             self.assertFalse(unstable["stable"])
             self.assertEqual(unstable["frames_advanced"], 50)
+            # Only the single initial observe() was issued (no extra post-timeout observe).
+            self.assertEqual(len([e for e in server.events if e[0] == "observe"]), 1)
             self.assertEqual(len(manager.list_sessions()), 1)
+
+            # run_until_change budgets initial observe() under overall timeout and passes initial to core.
+            server.events.clear()
+            changed = manager.run_until_change(sid, step=15, max_frames=200, timeout=5.0)
+            self.assertTrue(changed["changed"])
+            self.assertEqual(changed["frames_advanced"], 15)
+            self.assertNotEqual(changed["screen"], changed["initial_screen"])
+            obs_events = [e for e in server.events if e[0] == "observe"]
+            self.assertEqual(len(obs_events), 1)
+            self.assertIsNotNone(obs_events[0][1])
+            self.assertLessEqual(obs_events[0][1], 5.0)
+
+            def never_change(*, step=15, max_frames=2000, timeout=None, initial=None):
+                start = initial or server._obs()
+                server.frame += max_frames
+                end = server._obs()
+                raise WaitTimeoutError(
+                    f"screen did not change within {max_frames} frames",
+                    observation=end,
+                    initial_observation=start,
+                    frames_advanced=max_frames,
+                    wall_timeout=False,
+                )
+            server.run_until_change = never_change
+            server.events.clear()
+            unchanged = manager.run_until_change(sid, step=10, max_frames=30)
+            self.assertFalse(unchanged["changed"])
+            self.assertEqual(unchanged["frames_advanced"], 30)
+            self.assertEqual(len([e for e in server.events if e[0] == "observe"]), 1)
+            self.assertEqual(len(manager.list_sessions()), 1)
+
+            # Wall-clock deadline expiry propagates without issuing any follow-up observe().
+            def wall_expired(*, step=15, max_frames=2000, timeout=None, initial=None):
+                start = initial or server._obs()
+                raise WaitTimeoutError(
+                    "run_until_change timed out after 0 frames",
+                    observation=start,
+                    initial_observation=start,
+                    frames_advanced=0,
+                    wall_timeout=True,
+                )
+            server.run_until_change = wall_expired
+            server.events.clear()
+            with self.assertRaisesRegex(TimeoutError, "timed out"):
+                manager.run_until_change(sid, step=10, max_frames=30, timeout=1.0)
+            self.assertEqual(len([e for e in server.events if e[0] == "observe"]), 1)
 
             manager.type_text(sid, "Hi\n", layout="us")
             manager.press_named_key(sid, "F1")

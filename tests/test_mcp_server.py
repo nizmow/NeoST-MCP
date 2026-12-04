@@ -27,6 +27,7 @@ EXPECTED_TOOLS = {
     "session_close",
     "run_frames",
     "run_until_stable",
+    "run_until_change",
     "observe",
     "save_state",
     "load_state",
@@ -104,20 +105,76 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert list_res.structured_content is not None
                 self.assertEqual(list_res.structured_content["count"], 1)
 
-                # 3. Run frames, run_until_stable & screenshot with PNG ImageContent
-                run_res = await client.call_tool("run_frames", {"session_id": sid, "count": 60})
-                self.assertFalse(run_res.is_error)
-                assert run_res.structured_content is not None
-                self.assertEqual(run_res.structured_content["frame"], 60)
+                # 3. run_until_change (with optional PNG), run_until_stable (with optional PNG), and screenshot
+                change_res = await client.call_tool(
+                    "run_until_change",
+                    {
+                        "session_id": sid,
+                        "step": 15,
+                        "max_frames": 600,
+                        "return_image": True,
+                        "screenshot_name": "first-change.ppm",
+                    },
+                )
+                self.assertFalse(change_res.is_error)
+                self.assertEqual(len(change_res.content), 2)
+                self.assertIsInstance(change_res.content[1], types.ImageContent)
+                change_img = change_res.content[1]
+                assert isinstance(change_img, types.ImageContent)
+                self.assertEqual(change_img.mime_type, "image/png")
+                self.assertTrue(base64.b64decode(change_img.data).startswith(b"\x89PNG\r\n\x1a\n"))
+                change_meta = change_res.structured_content
+                assert change_meta is not None
+                self.assertTrue(change_meta["changed"])
+                self.assertGreater(change_meta["frames_advanced"], 0)
+                self.assertNotEqual(change_meta["screen"], change_meta["initial_screen"])
+                self.assertTrue(Path(change_meta["ppm_path"]).is_file())
+                self.assertTrue(Path(change_meta["png_path"]).is_file())
 
                 stable_res = await client.call_tool(
                     "run_until_stable",
-                    {"session_id": sid, "step": 15, "stable_steps": 2, "max_frames": 600},
+                    {
+                        "session_id": sid,
+                        "step": 15,
+                        "stable_steps": 2,
+                        "max_frames": 600,
+                        "return_image": True,
+                    },
                 )
                 self.assertFalse(stable_res.is_error)
+                self.assertEqual(len(stable_res.content), 2)
+                self.assertIsInstance(stable_res.content[1], types.ImageContent)
                 assert stable_res.structured_content is not None
                 self.assertTrue(stable_res.structured_content["stable"])
                 self.assertGreaterEqual(stable_res.structured_content["frames_advanced"], 30)
+                self.assertTrue(Path(stable_res.structured_content["png_path"]).is_file())
+
+                # Verify default return_image=False omits ImageContent and does not write a screenshot
+                stable_no_img = await client.call_tool(
+                    "run_until_stable",
+                    {"session_id": sid, "step": 15, "stable_steps": 1, "max_frames": 60},
+                )
+                self.assertFalse(stable_no_img.is_error)
+                self.assertEqual(len(stable_no_img.content), 1)
+                assert stable_no_img.structured_content is not None
+                self.assertNotIn("png_path", stable_no_img.structured_content)
+
+                # Reject path traversal in screenshot_name before advancing frames
+                bad_wait_name = await client.call_tool(
+                    "run_until_change",
+                    {
+                        "session_id": sid,
+                        "step": 15,
+                        "max_frames": 30,
+                        "screenshot_name": "../escape.ppm",
+                    },
+                )
+                self.assertTrue(bad_wait_name.is_error)
+
+                run_res = await client.call_tool("run_frames", {"session_id": sid, "count": 10})
+                self.assertFalse(run_res.is_error)
+                assert run_res.structured_content is not None
+                self.assertGreater(run_res.structured_content["frame"], 10)
 
                 shot1_res = await client.call_tool(
                     "screenshot",
