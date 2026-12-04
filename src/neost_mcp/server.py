@@ -276,9 +276,9 @@ def create_server(
         ``--from-cfg``, writable ``--usb1``/``--usb2``, or ``--disk`` without
         ``--disk-ro``) are rejected.
 
-        The default ``keyboard_layout`` is auto-detected from the TOS ROM header
-        (``os_conf`` at offset ``0x1C``), falling back to ``"us"``, and can be
-        overridden explicitly via ``keyboard_layout`` (``us``, ``uk``, or ``de``).
+        The session's effective ``keyboard_layout`` is resolved in order:
+        explicit ``keyboard_layout`` argument > profile ``keyboard_layout`` >
+        TOS ROM header ``os_conf`` at offset ``0x1C`` > ``"us"``.
         """
         return await _run_sync(
             _get_manager().start_session,
@@ -598,7 +598,9 @@ def create_server(
     ) -> dict[str, Any]:
         """Press and release either a raw Atari ST ``scancode`` (1..127) or a named ``key`` (e.g. ``Return``, ``Escape``, ``F1``, ``Up``, ``Ctrl+C``).
 
-        When ``layout`` is omitted, uses the session's ROM-detected ``keyboard_layout``.
+        When ``layout`` is omitted, uses the session's effective
+        ``keyboard_layout`` (explicit ``session_start`` > profile > TOS ROM
+        ``os_conf`` > ``"us"``).
         """
         if (scancode is None) == (key is None):
             raise ValueError("provide exactly one of 'scancode' or 'key'")
@@ -645,8 +647,9 @@ def create_server(
     ) -> dict[str, Any]:
         """Type literal text mapped to Atari ST scancodes (``\\n``/``\\t``/``\\b``/``\\x1b`` map to Return/Tab/Backspace/Escape).
 
-        When ``layout`` is omitted, uses the session's ROM-detected ``keyboard_layout``
-        (override with ``us``, ``uk``, or ``de``).
+        When ``layout`` is omitted, uses the session's effective
+        ``keyboard_layout`` (explicit ``session_start`` > profile > TOS ROM
+        ``os_conf`` > ``"us"``; override with ``us``, ``uk``, or ``de``).
         """
         if (not isinstance(key_frames, bool) and isinstance(key_frames, int) and
                 not isinstance(gap_frames, bool) and isinstance(gap_frames, int) and
