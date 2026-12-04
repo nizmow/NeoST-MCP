@@ -7,10 +7,20 @@ name = "neost-mcp"
 version = "0.1.0"
 description = "Local MCP server and reusable Python harness for headless NeoST Atari ST/STE/MegaSTE emulation"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Neil Houghton", email = "neil@nizmow.net" },
+]
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/nizmow/NeoST-MCP"
+Repository = "https://github.com/nizmow/NeoST-MCP"
+Issues = "https://github.com/nizmow/NeoST-MCP/issues"
 
 [project.scripts]
 neost-mcp = "neost_mcp.server:main"

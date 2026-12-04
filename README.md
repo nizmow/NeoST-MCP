@@ -2,55 +2,29 @@
 
 A local **Model Context Protocol (MCP)** server (`neost-mcp`) and reusable pure-stdlib Python harness (`neost_mcp.core`) for driving headless [NeoST](https://github.com/habib256/neost) Atari ST/STE/MegaSTE emulation sessions.
 
-## Architecture
+## Quickstart
 
-NeoST-MCP keeps a strict two-layer separation so CI and regression scripts can import the core library directly without MCP dependencies:
+### 1. Prerequisites
+- **[uv](https://docs.astral.sh/uv/)** (`uvx` on your `PATH`)
+- **NeoST `0.6.5`** (`neost-headless` on `PATH`, or the NeoST AppImage)
+- **`mtools`** *(optional — only needed for `disk_*` FAT image tools)*
 
-```text
-MCP Client (Antigravity / Claude / Cursor / etc.)
-  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 32 tools)
-       ├─ neost_mcp/sessions.py  Multi-session manager, per-session locks, idle reaper, disk guard
-       ├─ neost_mcp/keymap.py    Atari ST IKBD scancode tables (us, uk, de) + named keys/chords
-       ├─ neost_mcp/config.py    Zero-config defaults + TOML config + env overrides + profiles
-       └─ neost_mcp/core/        Reusable pure-stdlib library (optional host mtools)
-            ├─ server.py         NeoSTServer (--server protocol client)
-            ├─ host.py           NeoSTHost (session lifecycle + calibrated mouse tracking)
-            ├─ image.py          DiskImage (atomic reflink clone + mtools FAT ops)
-            ├─ screen.py         P6 PPM parser, pixel diff/bbox, pure-stdlib PPM → PNG encoder
-            └─ common.py         Binary/ROM discovery, fresh artifact dirs, logged subprocesses
-```
+### 2. Add `neost-mcp` to your MCP client with `uvx`
 
-## Prerequisites & Setup
+Run directly from GitHub without cloning the repo (pin `@v0.1.0` for reproducible runs, or omit `@v0.1.0` to track `main`):
 
-- **Python:** 3.11+
-- **NeoST:** `0.6.5` (`neost-headless` on `PATH`, `NEOST_HEADLESS`, or `NEOST_APPIMAGE`)
-- **`mtools`** (`mdir`, `mmd`, `mcopy`, `mdel`, `mdeltree`): optional, only required when calling `disk_*` tools or verifying `require_paths`
-
-With [mise](https://mise.jdx.dev/) (pins Python, `uv`, and NeoST `0.6.5` with AppImage extraction):
-
-```bash
-mise install
-mise exec -- uv sync
-```
-
-Or with `uv` directly (when `neost-headless` is already on `PATH` or configured via `NEOST_HEADLESS` / `NEOST_APPIMAGE`):
-
-```bash
-uv sync
-```
-
-## Registering with MCP Clients
-
-`neost-mcp` speaks MCP over `stdio`. Make sure `neost-headless` is discoverable via `PATH`, `NEOST_HEADLESS`, `NEOST_APPIMAGE`, or `~/.config/neost-mcp/config.toml`.
-
-### Antigravity (`~/.gemini/config/mcp_config.json`)
+**Antigravity (`~/.gemini/config/mcp_config.json`) / Claude Desktop / Cursor:**
 
 ```json
 {
   "mcpServers": {
     "neost": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/NeoST-MCP", "neost-mcp"],
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/nizmow/NeoST-MCP@v0.1.0",
+        "neost-mcp"
+      ],
       "env": {
         "NEOST_HEADLESS": "/path/to/neost-headless"
       }
@@ -59,62 +33,33 @@ uv sync
 }
 ```
 
-If you manage NeoST via `mise` in this repo, you can launch through `mise exec` so the pinned `neost-headless 0.6.5` and `uv` are automatically on `PATH`:
+*(Omit `"env"` if `neost-headless` is already on `PATH` or configured in `~/.config/neost-mcp/config.toml`. You can also set `"NEOST_APPIMAGE": "/path/to/NeoST-0.6.5-x86_64.AppImage"` instead of `NEOST_HEADLESS`.)*
 
-```json
-{
-  "mcpServers": {
-    "neost": {
-      "command": "mise",
-      "args": ["exec", "-C", "/path/to/NeoST-MCP", "--", "uv", "run", "--directory", "/path/to/NeoST-MCP", "neost-mcp"]
-    }
-  }
-}
-```
-
-### Claude Code
+**Claude Code:**
 
 ```bash
-claude mcp add neost -- uv run --directory /path/to/NeoST-MCP neost-mcp
+claude mcp add neost -- uvx --from git+https://github.com/nizmow/NeoST-MCP@v0.1.0 neost-mcp
 ```
 
-### Claude Desktop / Cursor
+### 3. Verify it works
 
-```json
-{
-  "mcpServers": {
-    "neost": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/NeoST-MCP", "neost-mcp"],
-      "env": {
-        "NEOST_ROM_DIR": "/path/to/atari-roms"
-      }
-    }
-  }
-}
-```
+Ask your agent to call `neost_info`, then boot EmuTOS and grab a PNG screenshot:
+1. `neost_info` → confirms `neost-headless` and bundled `etos192us.img`
+2. `session_start(profile="emutos-st")` → launches a headless Atari ST
+3. `run_frames(session_id, 120)` → boots to the desktop
+4. `screenshot(session_id)` → returns a PNG `ImageContent`
+5. `session_close(session_id)` → cleanly exits NeoST
+
+---
 
 ## Configuration & Profiles
 
-NeoST-MCP works with zero configuration (auto-discovering `neost-headless` and its bundled EmuTOS ROM `etos192us.img`). You can customize defaults via an optional TOML file (`NEOST_MCP_CONFIG` or `~/.config/neost-mcp/config.toml`) and environment variables (env vars take precedence over TOML).
-
-### Environment Variables
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `NEOST_MCP_CONFIG` | Explicit path to TOML config file | `~/.config/neost-mcp/config.toml` (if present) |
-| `NEOST_HEADLESS` | Explicit path to `neost-headless` | Discovered on `PATH` |
-| `NEOST_APPIMAGE` | Fallback NeoST AppImage path | None |
-| `NEOST_ROM_DIR` | Directory searched for named `.img`/`.rom` files | None (bundled EmuTOS used) |
-| `NEOST_ARTIFACT_ROOT` | Base directory for per-session artifacts & cloned disks | `<tempdir>/neost-mcp/runs` |
-| `NEOST_MAX_SESSIONS` | Maximum concurrent active sessions | `4` |
-| `NEOST_IDLE_TIMEOUT` | Auto-close idle sessions after N seconds (`0` disables) | `900` |
-| `NEOST_DEFAULT_TIMEOUT` | Default per-command timeout in seconds | `180` |
-| `NEOST_MAX_RUN_FRAMES` | Upper bound on frames per tool call | `500000` |
+NeoST-MCP works with zero configuration (auto-discovering `neost-headless` on `PATH` and its bundled EmuTOS ROM `etos192us.img`). You can customize defaults via an optional TOML file (`NEOST_MCP_CONFIG` or `~/.config/neost-mcp/config.toml`) and environment variables (env vars take precedence over TOML).
 
 ### Example `~/.config/neost-mcp/config.toml`
 
 ```toml
+headless = "~/.local/share/mise/installs/github-habib256-neost/0.6.5/squashfs-root/usr/bin/neost-headless"
 rom_dir = "~/atari/roms"
 artifact_root = "~/.cache/neost-mcp/runs"
 max_sessions = 4
@@ -134,7 +79,23 @@ timeout = 120
 
 Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `emutos-megaste`.
 
-## MCP Tool Surface (32 Tools)
+### Environment Variables
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `NEOST_MCP_CONFIG` | Explicit path to TOML config file | `~/.config/neost-mcp/config.toml` (if present) |
+| `NEOST_HEADLESS` | Explicit path to `neost-headless` | Discovered on `PATH` |
+| `NEOST_APPIMAGE` | Fallback NeoST AppImage path | None |
+| `NEOST_ROM_DIR` | Directory searched for named `.img`/`.rom` files | None (bundled EmuTOS used) |
+| `NEOST_ARTIFACT_ROOT` | Base directory for per-session artifacts & cloned disks | `<tempdir>/neost-mcp/runs` |
+| `NEOST_MAX_SESSIONS` | Maximum concurrent active sessions | `4` |
+| `NEOST_IDLE_TIMEOUT` | Auto-close idle sessions after N seconds (`0` disables) | `900` |
+| `NEOST_DEFAULT_TIMEOUT` | Default per-command timeout in seconds | `180` |
+| `NEOST_MAX_RUN_FRAMES` | Upper bound on frames per tool call | `500000` |
+
+---
+
+## MCP Tool Reference (32 Tools)
 
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
@@ -188,11 +149,33 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | `floppy_insert` | Clone a floppy image into `<session>/floppies/` and insert into drive A or B |
 | `floppy_eject` | Eject floppy from drive A or B |
 
+---
+
 ## Core Safety Guarantees
 
 - **Source images are never mutated in place:** ACSI images passed to `session_start` and floppies passed to `floppy_insert` are always cloned into the session artifact directory. Raw `--acsi`, `--hd`, `--sd1`, `--sd2`, `--from-cfg`, writable `--usb1`/`--usb2`, and `--disk`/`--diskb`/`--disk-at` without `--disk-ro` are rejected.
 - **Strict disk write guard:** `disk_copy_in`, `disk_mkdir`, and `disk_remove` only operate on tracked clones inside `NEOST_ARTIFACT_ROOT` that are not mounted by any active or closing session, and every `mtools` guest operand must use the `::` namespace.
 - **Bounded execution & process cleanup:** Commands share a single deadline across non-blocking stdin writes and stdout replies; transport errors, timeouts, idle expiry, client disconnect, `atexit`, and `SIGTERM`/`SIGINT` all reap `neost-headless` cleanly while preserving `protocol.log` and `diagnostics.log`.
+
+---
+
+## Architecture
+
+NeoST-MCP keeps a strict two-layer separation so CI and regression scripts can import `neost_mcp.core` directly without MCP dependencies:
+
+```text
+MCP Client (Antigravity / Claude / Cursor / etc.)
+  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 32 tools)
+       ├─ neost_mcp/sessions.py  Multi-session manager, per-session locks, idle reaper, disk guard
+       ├─ neost_mcp/keymap.py    Atari ST IKBD scancode tables (us, uk, de) + named keys/chords
+       ├─ neost_mcp/config.py    Zero-config defaults + TOML config + env overrides + profiles
+       └─ neost_mcp/core/        Reusable pure-stdlib library (optional host mtools)
+            ├─ server.py         NeoSTServer (--server protocol client)
+            ├─ host.py           NeoSTHost (session lifecycle + calibrated mouse tracking)
+            ├─ image.py          DiskImage (atomic reflink clone + mtools FAT ops)
+            ├─ screen.py         P6 PPM parser, pixel diff/bbox, pure-stdlib PPM → PNG encoder
+            └─ common.py         Binary/ROM discovery, fresh artifact dirs, logged subprocesses
+```
 
 ## Using the Python Core Library Directly
 
@@ -233,9 +216,14 @@ mkdir -p ~/.agents/skills
 ln -s /path/to/NeoST-MCP/skills/neost-mcp ~/.agents/skills/neost-mcp
 ```
 
-## Development & Tests
+## Local Development & Tests
+
+With [mise](https://mise.jdx.dev/) (pins Python, `uv`, and NeoST `0.6.5` with AppImage extraction):
 
 ```bash
+mise install
+mise exec -- uv sync
+
 # Full test suite (unit + real neost-headless protocol & MCP integration tests)
 mise run test
 
@@ -245,3 +233,13 @@ mise run test:unit
 # Real-process NeoST server & session integration tests
 mise run test:neost-server
 ```
+
+To run from a local checkout instead of GitHub:
+
+```bash
+uv run --directory /path/to/NeoST-MCP neost-mcp
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
