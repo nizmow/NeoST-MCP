@@ -181,9 +181,20 @@ class DiskImage:
             )
 
     def copy_out(self, guest: str, local: Path | str, timeout: int = 60) -> None:
-        """Copy one guest file out of the image."""
+        """Copy one guest file out of the image to an explicit file path."""
         guest = validate_guest_path(guest, allow_root=False)
-        local_path = Path(local).resolve()
+        local_path = Path(local).expanduser().resolve()
+        if local_path.is_dir():
+            raise ValueError(
+                f"local destination must be a file path, not a directory: {local_path}"
+            )
+        image_resolved = self.path.resolve()
+        if local_path == image_resolved or (
+            local_path.exists() and image_resolved.exists() and os.path.samefile(local_path, image_resolved)
+        ):
+            raise ValueError(
+                f"refusing to extract guest file onto the disk image itself: {local_path}"
+            )
         local_path.parent.mkdir(parents=True, exist_ok=True)
         result = run(["mcopy", "-o", "-i", self.image_spec, guest, str(local_path)],
                      timeout=timeout)

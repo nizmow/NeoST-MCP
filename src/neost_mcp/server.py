@@ -1,0 +1,833 @@
+"""Thin stdio Model Context Protocol (MCP) server for headless NeoST sessions."""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+import functools
+import json
+from pathlib import Path
+from typing import Any, TypeVar
+
+import anyio
+from mcp import types
+from mcp.server.mcpserver import MCPServer
+
+from . import __version__
+from .config import Config, load_config
+from .core.image import DiskImage
+from .core.screen import Box, bbox_inside, diff_stats, ppm_to_png_bytes
+from .sessions import DiskGuardError, SessionManager, SessionRecord
+
+T = TypeVar("T")
+
+_SERVER_INSTRUCTIONS = """\
+Headless NeoST Atari ST/STE/MegaSTE emulation server.
+
+Operational guidelines:
+- Start sessions via session_start (profiles: emutos-st, emutos-ste, emutos-mono,
+  emutos-megaste, or explicit machine/mem/mono/rom). Source ACSI disk images are
+  always cloned into the session artifact directory and never mutated in place.
+- Advance execution with run_frames and inspect via screenshot (returns PNG),
+  observe, peek, probe_add, or read_logs.
+- save_state / load_state snapshot machine RAM and device state only — they do
+  NOT snapshot disk media.
+- Call calibrate_mouse before using absolute mouse_move or mouse_click(x, y).
+  Never assume absolute cursor coordinates without calibrating first.
+- Always call session_close when finished to verify clean emulator exit and
+  release the concurrency slot.
+"""
+
+
+def _sanitize_relative_path(base_dir: Path, requested: str, *, label: str) -> Path:
+    """Resolve a relative path strictly inside ``base_dir`` (no escape)."""
+    if not isinstance(requested, str) or not requested.strip():
+        raise ValueError(f"{label} must be a non-empty relative path")
+    if any(ch in requested for ch in "\r\n\0"):
+        raise ValueError(f"{label} must not contain CR, LF, or NUL")
+    candidate = Path(requested)
+    if candidate.is_absolute():
+        raise ValueError(f"{label} must be a relative path, not absolute: {requested!r}")
+    base_resolved = base_dir.resolve()
+    target = (base_resolved / candidate).resolve()
+    if not target.is_relative_to(base_resolved) or target == base_resolved:
+        raise ValueError(f"{label} escapes target directory: {requested!r}")
+    return target
+
+
+def _resolve_state_export_path(
+    artifact_root: Path, record: SessionRecord, requested: str
+) -> Path:
+    """Resolve an export_state destination strictly inside ``artifact_root``."""
+    if not isinstance(requested, str) or not requested.strip():
+        raise ValueError("path must be a non-empty string")
+    if any(ch in requested for ch in "\r\n\0"):
+        raise ValueError("path must not contain CR, LF, or NUL")
+    raw = Path(requested).expanduser()
+    root_resolved = artifact_root.resolve()
+    if raw.is_absolute():
+        target = raw.resolve()
+        if not target.is_relative_to(root_resolved) or target == root_resolved:
+            raise DiskGuardError(
+                f"export_state path must reside inside artifact_root {root_resolved}: {requested}"
+            )
+    else:
+        states_dir = record.artifact_dir / "states"
+        target = _sanitize_relative_path(states_dir, requested, label="state path")
+    if target.is_dir():
+        raise ValueError(f"export_state path must be a file path, not a directory: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _resolve_state_import_path(record: SessionRecord, requested: str) -> Path:
+    """Resolve an existing state file for import_state."""
+    if not isinstance(requested, str) or not requested.strip():
+        raise ValueError("path must be a non-empty string")
+    if any(ch in requested for ch in "\r\n\0"):
+        raise ValueError("path must not contain CR, LF, or NUL")
+    raw = Path(requested).expanduser()
+    if raw.is_absolute():
+        target = raw.resolve()
+    else:
+        states_dir = record.artifact_dir / "states"
+        target = _sanitize_relative_path(states_dir, requested, label="state path")
+    if not target.is_file():
+        raise FileNotFoundError(f"state file not found: {target}")
+    return target
+
+
+def _ascii_preview(data: bytes) -> str:
+    return "".join(chr(b) if 0x20 <= b <= 0x7E else "." for b in data)
+
+
+def _parse_region(region: list[int] | None) -> Box | None:
+    if region is None:
+        return None
+    if len(region) != 4 or any(isinstance(v, bool) or not isinstance(v, int) for v in region):
+        raise ValueError("region must be a 4-integer list [left, top, right, bottom]")
+    left, top, right, bottom = region
+    if left >= right or top >= bottom:
+        raise ValueError("region must satisfy left < right and top < bottom")
+    return (left, top, right, bottom)
+
+
+async def _run_sync(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
+
+
+def create_server(
+    manager: SessionManager | None = None,
+    *,
+    config: Config | None = None,
+    register_signals: bool = False,
+) -> MCPServer:
+    """Construct the ``neost-mcp`` ``MCPServer`` bound to a ``SessionManager``.
+
+    If ``manager`` is omitted, a dedicated ``SessionManager`` is created and
+    automatically shut down when the MCP server lifespan exits.
+    """
+    owns_manager = manager is None
+    active_manager: SessionManager | None = manager
+
+    def _get_manager() -> SessionManager:
+        if active_manager is None:
+            raise RuntimeError("NeoST MCP server is not running")
+        return active_manager
+
+    def _check_frame_budget(frames: int, label: str = "frames") -> None:
+        limit = _get_manager().config.max_run_frames
+        if isinstance(frames, bool) or not isinstance(frames, int) or frames < 0 or frames > limit:
+            raise ValueError(f"{label} must be 0..{limit}")
+
+    @asynccontextmanager
+    async def _lifespan(_server: MCPServer):
+        nonlocal active_manager
+        if owns_manager:
+            active_manager = SessionManager(
+                config=config if config is not None else load_config(),
+                start_reaper=True,
+                register_atexit=True,
+                register_signals=register_signals,
+            )
+        try:
+            yield {"manager": _get_manager()}
+        finally:
+            if owns_manager and active_manager is not None:
+                mgr = active_manager
+                active_manager = None
+                await _run_sync(mgr.shutdown)
+
+    mcp = MCPServer(
+        name="neost-mcp",
+        title="NeoST Headless Atari ST Emulator",
+        description="Expose headless NeoST Atari ST/STE/MegaSTE sessions over MCP",
+        instructions=_SERVER_INSTRUCTIONS,
+        version=__version__,
+        lifespan=_lifespan,
+    )
+
+    # ------------------------------------------------------------------
+    # 1. Discovery & Session Lifecycle
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    async def neost_info() -> dict[str, Any]:
+        """Report discovered neost-headless binary/AppImage, version, ROMs, profiles, mtools, and limits."""
+        return await _run_sync(_get_manager().info)
+
+    @mcp.tool()
+    async def session_start(
+        profile: str | None = None,
+        machine: str | None = None,
+        mem: str | None = None,
+        mono: bool | None = None,
+        rom: str | None = None,
+        no_disk: bool | None = None,
+        gemdos_dir: str | None = None,
+        enable_gemdos: bool | None = None,
+        acsi_source: str | None = None,
+        partition_offset: int = 1024,
+        require_paths: list[str] | None = None,
+        auto: str | None = None,
+        extra_options: list[str] | None = None,
+        slots: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Start an isolated headless NeoST session.
+
+        Any ``acsi_source`` disk image is automatically cloned into the session's
+        fresh artifact directory and never mutated in place. Raw disk-mounting
+        flags in ``extra_options`` (``--acsi``, ``--hd``, ``--sd1``, ``--sd2``,
+        ``--from-cfg``, writable ``--usb1``/``--usb2``, or ``--disk`` without
+        ``--disk-ro``) are rejected.
+        """
+        return await _run_sync(
+            _get_manager().start_session,
+            profile=profile,
+            machine=machine,
+            mem=mem,
+            mono=mono,
+            rom=rom,
+            no_disk=no_disk,
+            gemdos_dir=gemdos_dir,
+            enable_gemdos=enable_gemdos,
+            acsi_source=acsi_source,
+            partition_offset=partition_offset,
+            require_paths=tuple(require_paths) if require_paths else (),
+            auto=auto,
+            extra_options=tuple(extra_options) if extra_options else (),
+            slots=slots,
+            timeout=timeout,
+        )
+
+    @mcp.tool()
+    async def session_list() -> dict[str, Any]:
+        """List active headless NeoST sessions with frame count, machine/ROM, uptime, and artifact dir."""
+        sessions = await _run_sync(_get_manager().list_sessions)
+        return {"sessions": sessions, "count": len(sessions)}
+
+    @mcp.tool()
+    async def session_close(
+        session_id: str,
+        delete_artifacts: bool = False,
+    ) -> dict[str, Any]:
+        """Cleanly send quit to a session, verify zero exit status, and release resources.
+
+        Artifacts (screenshots, logs, cloned disks) are kept on disk unless
+        ``delete_artifacts=True`` (and are always preserved if shutdown fails).
+        """
+        return await _run_sync(
+            _get_manager().close_session,
+            session_id,
+            delete_artifacts=delete_artifacts,
+        )
+
+    # ------------------------------------------------------------------
+    # 2. Execution & State Slots
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    async def run_frames(
+        session_id: str,
+        count: int,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Advance the emulated Atari by ``count`` frames and return the resulting Observation."""
+        obs = await _run_sync(
+            _get_manager().run_frames, session_id, count, timeout=timeout
+        )
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def observe(session_id: str) -> dict[str, Any]:
+        """Query the current Observation (frame, screen hash, optional RAM hash and probes) without advancing frames."""
+        obs = await _run_sync(_get_manager().observe, session_id)
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def save_state(session_id: str, slot: int = 0) -> dict[str, Any]:
+        """Save machine RAM and device state into an in-memory slot.
+
+        Note: Save states do NOT snapshot ACSI or GEMDOS disk media.
+        """
+        def _save(record: SessionRecord) -> dict[str, Any]:
+            record.host.save_state(slot)
+            return {"session_id": session_id, "slot": slot, "saved": True}
+
+        return await _run_sync(_get_manager().execute, session_id, _save)
+
+    @mcp.tool()
+    async def load_state(session_id: str, slot: int = 0) -> dict[str, Any]:
+        """Restore machine RAM and device state from an in-memory slot and return the Observation.
+
+        Note: Does NOT revert changes written to ACSI or GEMDOS disk media.
+        """
+        obs = await _run_sync(
+            _get_manager().execute,
+            session_id,
+            lambda record: record.host.load_state(slot),
+        )
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def export_state(session_id: str, slot: int, path: str) -> dict[str, Any]:
+        """Export an in-memory state slot to a file inside ``artifact_root`` (relative paths go under ``<session>/states/``)."""
+        mgr = _get_manager()
+
+        def _export(record: SessionRecord) -> dict[str, Any]:
+            dest = _resolve_state_export_path(
+                mgr.config.artifact_root, record, path
+            )
+            record.host.server.export_state(slot, dest)
+            return {
+                "session_id": session_id,
+                "slot": slot,
+                "path": str(dest),
+                "size_bytes": dest.stat().st_size if dest.is_file() else 0,
+            }
+
+        return await _run_sync(mgr.execute, session_id, _export)
+
+    @mcp.tool()
+    async def import_state(session_id: str, slot: int, path: str) -> dict[str, Any]:
+        """Import a previously exported state file into an in-memory slot (call ``load_state`` to activate it)."""
+        def _import(record: SessionRecord) -> dict[str, Any]:
+            src = _resolve_state_import_path(record, path)
+            record.host.server.import_state(slot, src)
+            return {
+                "session_id": session_id,
+                "slot": slot,
+                "path": str(src),
+                "imported": True,
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _import)
+
+    # ------------------------------------------------------------------
+    # 3. Input
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    async def calibrate_mouse(
+        session_id: str,
+        width: int = 640,
+        height: int = 400,
+    ) -> dict[str, Any]:
+        """Sweep the IKBD mouse to the bottom-left screen origin to enable tracked absolute ``mouse_move`` coordinates."""
+        def _calibrate(record: SessionRecord) -> dict[str, Any]:
+            origin = record.host.calibrate_mouse((width, height))
+            obs = record.host.server.observe()
+            record.last_observation = obs
+            return {
+                "origin": [origin[0], origin[1]],
+                "screen": [width, height],
+                "frame": obs.frame,
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _calibrate)
+
+    @mcp.tool()
+    async def mouse_move(session_id: str, x: int, y: int) -> dict[str, Any]:
+        """Move the mouse to absolute guest screen coordinates ``(x, y)`` (requires ``calibrate_mouse`` first)."""
+        def _move(record: SessionRecord) -> dict[str, Any]:
+            pos = record.host.move_to(x, y)
+            obs = record.host.server.observe()
+            record.last_observation = obs
+            return {"position": [pos[0], pos[1]], "frame": obs.frame}
+
+        return await _run_sync(_get_manager().execute, session_id, _move)
+
+    @mcp.tool()
+    async def mouse_move_rel(
+        session_id: str,
+        dx: int,
+        dy: int,
+        step: int = 8,
+        frames: int = 1,
+    ) -> dict[str, Any]:
+        """Move the IKBD mouse relatively by ``(dx, dy)`` in small safe steps."""
+        _check_frame_budget(frames, "frames")
+        if (not isinstance(step, bool) and isinstance(step, int) and step >= 1 and
+                not isinstance(dx, bool) and isinstance(dx, int) and
+                not isinstance(dy, bool) and isinstance(dy, int)):
+            steps = (max(abs(dx), abs(dy)) + step - 1) // step
+            _check_frame_budget(steps * frames, "total mouse move frames")
+
+        def _move_rel(record: SessionRecord) -> dict[str, Any]:
+            record.host.move_rel(dx, dy, step=step, frames=frames)
+            obs = record.host.server.observe()
+            record.last_observation = obs
+            pos = record.host.mouse_position
+            return {
+                "dx": dx,
+                "dy": dy,
+                "position": [pos[0], pos[1]] if pos is not None else None,
+                "frame": obs.frame,
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _move_rel)
+
+    @mcp.tool()
+    async def mouse_click(
+        session_id: str,
+        x: int | None = None,
+        y: int | None = None,
+        button: int = 1,
+        frames: int = 1,
+    ) -> dict[str, Any]:
+        """Click mouse button (1=left, 2=right, 3=both), optionally moving to calibrated ``(x, y)`` first."""
+        _check_frame_budget(frames * 2 if isinstance(frames, int) and not isinstance(frames, bool) else -1, "click frames")
+
+        def _click(record: SessionRecord) -> dict[str, Any]:
+            obs = record.host.click(x=x, y=y, button=button, frames=frames)
+            record.last_observation = obs
+            pos = record.host.mouse_position
+            result = obs.to_dict()
+            result["position"] = [pos[0], pos[1]] if pos is not None else None
+            return result
+
+        return await _run_sync(_get_manager().execute, session_id, _click)
+
+    @mcp.tool()
+    async def key_press(
+        session_id: str,
+        scancode: int | None = None,
+        key: str | None = None,
+        layout: str = "us",
+        frames: int = 1,
+    ) -> dict[str, Any]:
+        """Press and release either a raw Atari ST ``scancode`` (1..127) or a named ``key`` (e.g. ``Return``, ``Escape``, ``F1``, ``Up``, ``Ctrl+C``)."""
+        if (scancode is None) == (key is None):
+            raise ValueError("provide exactly one of 'scancode' or 'key'")
+        _check_frame_budget(frames, "frames")
+        if key is not None:
+            obs = await _run_sync(
+                _get_manager().press_named_key,
+                session_id,
+                key,
+                layout=layout,
+                frames=frames,
+            )
+            return obs.to_dict()
+        assert scancode is not None
+        obs = await _run_sync(
+            _get_manager().execute,
+            session_id,
+            lambda record: record.host.press_key(scancode, frames=frames),
+        )
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def key_chord(
+        session_id: str,
+        scancodes: list[int],
+        frames: int = 1,
+    ) -> dict[str, Any]:
+        """Press and hold a sequence of raw Atari ST scancodes (1..127) together for ``frames`` frames, then release in reverse."""
+        _check_frame_budget(frames, "frames")
+        obs = await _run_sync(
+            _get_manager().execute,
+            session_id,
+            lambda record: record.host.chord(scancodes, frames=frames),
+        )
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def type_text(
+        session_id: str,
+        text: str,
+        layout: str = "us",
+        key_frames: int = 1,
+        gap_frames: int = 1,
+    ) -> dict[str, Any]:
+        """Type literal text mapped to Atari ST scancodes (layouts: ``us``, ``uk``, ``de``; ``\\n``/``\\t``/``\\b``/``\\x1b`` map to Return/Tab/Backspace/Escape)."""
+        if (not isinstance(key_frames, bool) and isinstance(key_frames, int) and
+                not isinstance(gap_frames, bool) and isinstance(gap_frames, int) and
+                key_frames >= 1 and gap_frames >= 0 and text):
+            total_frames = len(text) * key_frames + max(0, len(text) - 1) * gap_frames
+            _check_frame_budget(total_frames, "total typing frames")
+        obs = await _run_sync(
+            _get_manager().type_text,
+            session_id,
+            text,
+            layout=layout,
+            key_frames=key_frames,
+            gap_frames=gap_frames,
+        )
+        return obs.to_dict()
+
+    @mcp.tool()
+    async def joy_set(
+        session_id: str,
+        port1: int,
+        port0: int | None = None,
+    ) -> dict[str, Any]:
+        """Set Atari joystick bitmask(s) (0..255; bits: 0x01=up, 0x02=down, 0x04=left, 0x08=right, 0x80=fire)."""
+        def _joy(record: SessionRecord) -> dict[str, Any]:
+            record.host.server.joy(port1, port0)
+            return {"session_id": session_id, "port1": port1, "port0": port0}
+
+        return await _run_sync(_get_manager().execute, session_id, _joy)
+
+    @mcp.tool()
+    async def play_script(
+        session_id: str,
+        script: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute a raw NeoST ``play`` input script and return the resulting Observation."""
+        obs = await _run_sync(
+            _get_manager().execute,
+            session_id,
+            lambda record: record.host.server.play(script, timeout=timeout),
+        )
+        return obs.to_dict()
+
+    # ------------------------------------------------------------------
+    # 4. Inspection & Vision
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    async def screenshot(
+        session_id: str,
+        name: str | None = None,
+        return_image: bool = True,
+    ) -> types.CallToolResult:
+        """Capture the current framebuffer as PPM + PNG and optionally return an MCP PNG ``ImageContent``."""
+        def _capture(record: SessionRecord) -> tuple[dict[str, Any], bytes]:
+            obs = record.host.server.observe()
+            record.last_observation = obs
+            shots_dir = record.artifact_dir / "screenshots"
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            if name is None:
+                record.screenshot_counter += 1
+                ppm_path = shots_dir / f"frame-{obs.frame:06d}-{record.screenshot_counter:04d}.ppm"
+            else:
+                requested = _sanitize_relative_path(shots_dir, name, label="screenshot name")
+                ppm_path = (
+                    requested if requested.suffix.lower() == ".ppm"
+                    else requested.with_suffix(".ppm")
+                )
+                ppm_path.parent.mkdir(parents=True, exist_ok=True)
+            png_path = ppm_path.with_suffix(".png")
+            record.host.server.screenshot(ppm_path)
+            width, height, png_bytes = ppm_to_png_bytes(ppm_path)
+            png_path.write_bytes(png_bytes)
+            metadata: dict[str, Any] = {
+                "session_id": session_id,
+                "frame": obs.frame,
+                "screen": obs.screen,
+                "width": width,
+                "height": height,
+                "ppm_path": str(ppm_path),
+                "png_path": str(png_path),
+            }
+            return metadata, png_bytes
+
+        metadata, png_bytes = await _run_sync(
+            _get_manager().execute, session_id, _capture
+        )
+        content: list[types.TextContent | types.ImageContent] = [
+            types.TextContent(type="text", text=json.dumps(metadata, indent=2))
+        ]
+        if return_image:
+            content.append(
+                types.ImageContent(
+                    type="image",
+                    data=base64.b64encode(png_bytes).decode("ascii"),
+                    mime_type="image/png",
+                )
+            )
+        return types.CallToolResult(content=content, structured_content=metadata)
+
+    @mcp.tool()
+    async def diff_screenshots(
+        first_path: str,
+        second_path: str,
+        region: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Compare two P6 PPM screenshots, returning differing pixel count, inclusive bounding box, and optional region check."""
+        parsed_region = _parse_region(region)
+
+        def _diff() -> dict[str, Any]:
+            count, bbox = diff_stats(first_path, second_path, region=parsed_region)
+            result: dict[str, Any] = {
+                "diff_pixels": count,
+                "identical": count == 0,
+                "bbox": list(bbox) if bbox is not None else None,
+            }
+            if parsed_region is not None:
+                result["region"] = list(parsed_region)
+                result["inside_region"] = (
+                    bbox_inside(bbox, parsed_region) if bbox is not None else True
+                )
+            return result
+
+        return await _run_sync(_diff)
+
+    @mcp.tool()
+    async def peek(session_id: str, address: int, length: int) -> dict[str, Any]:
+        """Read 1..4096 bytes of guest RAM at ``address`` (0..0xFFFFFF), returning hex and printable ASCII preview."""
+        def _peek(record: SessionRecord) -> dict[str, Any]:
+            raw = record.host.server.peek(address, length)
+            return {
+                "session_id": session_id,
+                "address": f"0x{address:06x}",
+                "length": len(raw),
+                "hex": raw.hex(),
+                "ascii": _ascii_preview(raw),
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _peek)
+
+    @mcp.tool()
+    async def probe_add(
+        session_id: str,
+        name: str,
+        address: int,
+        length: int,
+    ) -> dict[str, Any]:
+        """Register a 1-, 2-, or 4-byte memory probe sampled in every subsequent Observation."""
+        def _probe(record: SessionRecord) -> dict[str, Any]:
+            record.host.server.probe(name, address, length)
+            return {
+                "session_id": session_id,
+                "name": name,
+                "address": f"0x{address:06x}",
+                "length": length,
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _probe)
+
+    @mcp.tool()
+    async def read_logs(
+        session_id: str,
+        stream: str = "diagnostics",
+        tail_lines: int = 100,
+    ) -> dict[str, Any]:
+        """Read the tail of ``diagnostics`` or ``protocol`` log for an active or recently closed/dead session."""
+        content = await _run_sync(
+            _get_manager().read_logs,
+            session_id,
+            stream=stream,
+            tail_lines=tail_lines,
+        )
+        return {
+            "session_id": session_id,
+            "stream": stream,
+            "tail_lines": tail_lines,
+            "content": content,
+        }
+
+    # ------------------------------------------------------------------
+    # 5. Media & Disk Preparation
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    async def disk_clone(
+        source: str,
+        destination: str | None = None,
+        partition_offset: int = 1024,
+        require_paths: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Clone a disk image into ``artifact_root`` so it can be safely modified and passed to ``session_start``."""
+        img = await _run_sync(
+            _get_manager().clone_disk,
+            source,
+            destination,
+            partition_offset=partition_offset,
+            require_paths=tuple(require_paths) if require_paths else (),
+        )
+        return {
+            "path": str(img.path),
+            "cloned_from": str(img.cloned_from) if img.cloned_from else None,
+            "partition_offset": img.partition_offset,
+        }
+
+    @mcp.tool()
+    async def disk_ls(
+        image_path: str,
+        guest_path: str = "::/",
+        partition_offset: int = 1024,
+    ) -> dict[str, Any]:
+        """List files inside a FAT disk image via ``mtools`` (read-only; ``guest_path`` must start with ``::``)."""
+        listing = await _run_sync(
+            _get_manager().disk_ls,
+            image_path,
+            guest_path,
+            partition_offset=partition_offset,
+        )
+        return {
+            "image_path": str(Path(image_path).expanduser().resolve()),
+            "guest_path": guest_path,
+            "partition_offset": partition_offset,
+            "listing": listing,
+        }
+
+    @mcp.tool()
+    async def disk_copy_in(
+        image_path: str,
+        local_path: str,
+        guest_path: str,
+        partition_offset: int = 1024,
+    ) -> dict[str, Any]:
+        """Copy a host file into a tracked cloned disk image (refuses external or currently mounted images)."""
+        await _run_sync(
+            _get_manager().disk_copy_in,
+            image_path,
+            local_path,
+            guest_path,
+            partition_offset=partition_offset,
+        )
+        return {
+            "image_path": str(Path(image_path).expanduser().resolve()),
+            "local_path": str(Path(local_path).expanduser().resolve()),
+            "guest_path": guest_path,
+            "copied": True,
+        }
+
+    @mcp.tool()
+    async def disk_copy_out(
+        image_path: str,
+        guest_path: str,
+        local_path: str,
+        partition_offset: int = 1024,
+    ) -> dict[str, Any]:
+        """Extract a guest file from a disk image to ``local_path`` (read-only on the disk image)."""
+        dest = await _run_sync(
+            _get_manager().disk_copy_out,
+            image_path,
+            guest_path,
+            local_path,
+            partition_offset=partition_offset,
+        )
+        return {
+            "image_path": str(Path(image_path).expanduser().resolve()),
+            "guest_path": guest_path,
+            "local_path": str(dest),
+            "extracted": True,
+        }
+
+    @mcp.tool()
+    async def disk_mkdir(
+        image_path: str,
+        guest_path: str,
+        partition_offset: int = 1024,
+    ) -> dict[str, Any]:
+        """Create a directory inside a tracked cloned disk image."""
+        await _run_sync(
+            _get_manager().disk_mkdir,
+            image_path,
+            guest_path,
+            partition_offset=partition_offset,
+        )
+        return {
+            "image_path": str(Path(image_path).expanduser().resolve()),
+            "guest_path": guest_path,
+            "created": True,
+        }
+
+    @mcp.tool()
+    async def disk_remove(
+        image_path: str,
+        guest_path: str,
+        tree: bool = False,
+        partition_offset: int = 1024,
+    ) -> dict[str, Any]:
+        """Remove a file or directory tree from a tracked cloned disk image."""
+        await _run_sync(
+            _get_manager().disk_remove,
+            image_path,
+            guest_path,
+            tree=tree,
+            partition_offset=partition_offset,
+        )
+        return {
+            "image_path": str(Path(image_path).expanduser().resolve()),
+            "guest_path": guest_path,
+            "tree": tree,
+            "removed": True,
+        }
+
+    @mcp.tool()
+    async def floppy_insert(
+        session_id: str,
+        drive: str,
+        path: str,
+    ) -> dict[str, Any]:
+        """Clone a floppy image into the session artifact directory and insert it into drive A or B.
+
+        Cloning protects the caller's source floppy image from in-place writes
+        while still allowing the guest to write to the session's disposable copy.
+        """
+        def _insert(record: SessionRecord) -> dict[str, Any]:
+            normalized_drive = drive.strip().upper()
+            if normalized_drive not in ("A", "B"):
+                raise ValueError("drive must be 'A' or 'B'")
+            source = Path(path).expanduser().resolve()
+            if not source.is_file():
+                raise FileNotFoundError(f"floppy image not found: {source}")
+            floppies_dir = record.artifact_dir / "floppies"
+            floppies_dir.mkdir(parents=True, exist_ok=True)
+            record.floppy_counter += 1
+            dest = floppies_dir / f"drive{normalized_drive}-{record.floppy_counter:04d}-{source.name}"
+            cloned = DiskImage.clone(source, dest, partition_offset=0, overwrite=False)
+            try:
+                record.host.server.insert(normalized_drive, cloned.path)
+            except BaseException:
+                cloned.path.unlink(missing_ok=True)
+                raise
+            return {
+                "session_id": session_id,
+                "drive": normalized_drive,
+                "source_path": str(source),
+                "mounted_path": str(cloned.path),
+            }
+
+        return await _run_sync(_get_manager().execute, session_id, _insert)
+
+    @mcp.tool()
+    async def floppy_eject(session_id: str, drive: str) -> dict[str, Any]:
+        """Eject the floppy image from drive A or B."""
+        def _eject(record: SessionRecord) -> dict[str, Any]:
+            normalized_drive = drive.strip().upper()
+            if normalized_drive not in ("A", "B"):
+                raise ValueError("drive must be 'A' or 'B'")
+            record.host.server.eject(normalized_drive)
+            return {"session_id": session_id, "drive": normalized_drive, "ejected": True}
+
+        return await _run_sync(_get_manager().execute, session_id, _eject)
+
+    return mcp
+
+
+def main() -> None:
+    """Console entry point for the ``neost-mcp`` stdio MCP server."""
+    server = create_server(register_signals=True)
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

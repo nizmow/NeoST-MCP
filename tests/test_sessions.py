@@ -350,6 +350,12 @@ class SessionManagerTests(unittest.TestCase):
             listing_res = SimpleNamespace(returncode=0, stdout="AUTO <DIR>\n")
             with mock.patch("neost_mcp.core.image.run", return_value=listing_res):
                 self.assertEqual(manager.disk_ls(master), "AUTO <DIR>\n")
+
+            # disk_copy_out rejects existing directories and the source image itself.
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                manager.disk_copy_out(master, "::/MASTER.IMG", self.root)
+            with self.assertRaisesRegex(DiskGuardError, "disk image itself"):
+                manager.disk_copy_out(master, "::/MASTER.IMG", master)
         finally:
             manager.shutdown()
 

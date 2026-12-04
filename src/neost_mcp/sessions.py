@@ -73,6 +73,8 @@ class SessionRecord:
     lock: threading.RLock = field(default_factory=threading.RLock)
     closed: bool = False
     dead_reason: str | None = None
+    screenshot_counter: int = 0
+    floppy_counter: int = 0
 
     def summary(self, *, now: float | None = None) -> dict[str, object]:
         current = time.monotonic() if now is None else now
@@ -939,11 +941,19 @@ class SessionManager:
         *,
         partition_offset: int = 1024,
     ) -> Path:
-        """Extract a guest file from a disk image (read-only on the image)."""
+        """Extract a guest file from a disk image to an explicit file path."""
         path = Path(image_path).expanduser().resolve()
         if not path.is_file():
             raise RuntimeError(f"disk image not found: {path}")
         destination = Path(local_path).expanduser().resolve()
+        if destination.is_dir():
+            raise ValueError(
+                f"local_path must be an explicit file path, not a directory: {destination}"
+            )
+        if destination == path or (destination.exists() and os.path.samefile(destination, path)):
+            raise DiskGuardError(
+                f"refusing to extract guest file onto the disk image itself: {destination}"
+            )
         DiskImage(path, partition_offset=partition_offset).copy_out(guest_path, destination)
         return destination
 

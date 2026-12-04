@@ -142,6 +142,22 @@ class DiskImageTests(unittest.TestCase):
             # Root listing and copying into root remain valid.
             self.assertEqual(validate_guest_path("::/", allow_root=True), "::/")
 
+    def test_copy_out_rejects_directory_and_source_image_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            img_path = root / "disk.img"
+            img_path.write_bytes(b"disk")
+            link_path = root / "alias.img"
+            link_path.symlink_to(img_path)
+            img = DiskImage(img_path, 1024)
+
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                img.copy_out("::/DISK.IMG", root)
+            with self.assertRaisesRegex(ValueError, "disk image itself"):
+                img.copy_out("::/DISK.IMG", img_path)
+            with self.assertRaisesRegex(ValueError, "disk image itself"):
+                img.copy_out("::/DISK.IMG", link_path)
+
     def test_require_paths_checks_each_requested_entry(self):
         success = SimpleNamespace(returncode=0, stdout="")
         with mock.patch("neost_mcp.core.image.run", return_value=success) as invoke:
