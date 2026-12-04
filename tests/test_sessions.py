@@ -381,6 +381,15 @@ class SessionManagerTests(unittest.TestCase):
                 manager.disk_copy_out(master, "::/MASTER.IMG", self.root)
             with self.assertRaisesRegex(DiskGuardError, "disk image itself"):
                 manager.disk_copy_out(master, "::/MASTER.IMG", master)
+
+            # create_ahdi_disk creates inside artifact_root and registers writable.
+            ahdi = manager.create_ahdi_disk(size_mb=4, label="TESTHD", copy_files=[local_prg])
+            self.assertEqual(ahdi.partition_offset, 512)
+            self.assertTrue(ahdi.path.resolve().is_relative_to(self.artifact_root.resolve()))
+            with mock.patch("neost_mcp.core.image.run", return_value=ok):
+                manager.disk_mkdir(ahdi.path, "::/SUB")
+            with self.assertRaises(DiskGuardError):
+                manager.create_ahdi_disk(destination=self.root / "outside.img")
         finally:
             manager.shutdown()
 

@@ -188,7 +188,7 @@ def create_server(
         gemdos_dir: str | None = None,
         enable_gemdos: bool | None = None,
         acsi_source: str | None = None,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
         require_paths: list[str] | None = None,
         auto: str | None = None,
         extra_options: list[str] | None = None,
@@ -670,10 +670,38 @@ def create_server(
     # ------------------------------------------------------------------
 
     @mcp.tool()
+    async def disk_create_ahdi(
+        destination: str | None = None,
+        size_mb: int = 8,
+        label: str = "NEOSTHD",
+        copy_files: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a disposable Atari AHDI + FAT16 ACSI hard disk image inside ``artifact_root``.
+
+        Creates a non-bootable Atari AHDI root sector (partition 0 at sector 1 /
+        offset 512) with a FAT16 filesystem ready for EmuTOS/TOS ``Rwabs`` and
+        GEMDOS testing. Optional ``copy_files`` host paths are copied into the
+        root directory using their 8.3 basenames.
+        """
+        img = await _run_sync(
+            _get_manager().create_ahdi_disk,
+            destination,
+            size_mb=size_mb,
+            label=label,
+            copy_files=tuple(copy_files) if copy_files else None,
+        )
+        return {
+            "path": str(img.path),
+            "size_mb": size_mb,
+            "label": label,
+            "partition_offset": img.partition_offset,
+        }
+
+    @mcp.tool()
     async def disk_clone(
         source: str,
         destination: str | None = None,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
         require_paths: list[str] | None = None,
     ) -> dict[str, Any]:
         """Clone a disk image into ``artifact_root`` so it can be safely modified and passed to ``session_start``."""
@@ -694,7 +722,7 @@ def create_server(
     async def disk_ls(
         image_path: str,
         guest_path: str = "::/",
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> dict[str, Any]:
         """List files inside a FAT disk image via ``mtools`` (read-only; ``guest_path`` must start with ``::``)."""
         listing = await _run_sync(
@@ -715,7 +743,7 @@ def create_server(
         image_path: str,
         local_path: str,
         guest_path: str,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> dict[str, Any]:
         """Copy a host file into a tracked cloned disk image (refuses external or currently mounted images)."""
         await _run_sync(
@@ -737,7 +765,7 @@ def create_server(
         image_path: str,
         guest_path: str,
         local_path: str,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> dict[str, Any]:
         """Extract a guest file from a disk image to ``local_path`` (read-only on the disk image)."""
         dest = await _run_sync(
@@ -758,7 +786,7 @@ def create_server(
     async def disk_mkdir(
         image_path: str,
         guest_path: str,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> dict[str, Any]:
         """Create a directory inside a tracked cloned disk image."""
         await _run_sync(
@@ -778,7 +806,7 @@ def create_server(
         image_path: str,
         guest_path: str,
         tree: bool = False,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> dict[str, Any]:
         """Remove a file or directory tree from a tracked cloned disk image."""
         await _run_sync(

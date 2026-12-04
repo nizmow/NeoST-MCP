@@ -334,7 +334,7 @@ class SessionManager:
         gemdos_dir: str | Path | None = None,
         enable_gemdos: bool | None = None,
         acsi_source: str | Path | None = None,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
         require_paths: Sequence[str] = (),
         auto: str | None = None,
         extra_options: Sequence[str] = (),
@@ -884,12 +884,51 @@ class SessionManager:
     # Disk image operations with strict cloned-image write guard
     # ------------------------------------------------------------------
 
+    def create_ahdi_disk(
+        self,
+        destination: Path | str | None = None,
+        *,
+        size_mb: int = 8,
+        label: str = "NEOSTHD",
+        copy_files: Sequence[Path | str | tuple[Path | str, str]] | None = None,
+    ) -> DiskImage:
+        """Create a disposable Atari AHDI FAT16 disk image inside ``artifact_root``."""
+        artifact_root = self._artifact_root_resolved()
+        if destination is None:
+            disks_dir = artifact_root / "disks"
+            disks_dir.mkdir(parents=True, exist_ok=True)
+            staging = create_output(None, parent=disks_dir, prefix="ahdi")
+            dest_path = staging / "hd.img"
+        else:
+            dest_path = Path(destination).expanduser().resolve()
+            if not dest_path.is_relative_to(artifact_root) or dest_path == artifact_root:
+                raise DiskGuardError(
+                    f"AHDI disk destination must reside inside artifact_root "
+                    f"{artifact_root}: {destination}"
+                )
+            if dest_path.exists() or dest_path.is_symlink():
+                raise FileExistsError(
+                    f"AHDI disk destination already exists; choose a fresh path: {dest_path}"
+                )
+
+        image = DiskImage.create_ahdi_fat16(
+            dest_path,
+            size_mb=size_mb,
+            label=label,
+            copy_files=copy_files,
+            overwrite=False,
+        )
+        resolved_dest = dest_path.resolve()
+        with self._registry_lock:
+            self._cloned_images[resolved_dest] = image
+        return image
+
     def clone_disk(
         self,
         source: Path | str,
         destination: Path | str | None = None,
         *,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
         require_paths: Sequence[str] = (),
     ) -> DiskImage:
         """Clone a source disk image into ``artifact_root`` and register it writable."""
@@ -931,7 +970,7 @@ class SessionManager:
         return image
 
     def _require_writable_disk(
-        self, image_path: Path | str, *, partition_offset: int = 1024
+        self, image_path: Path | str, *, partition_offset: int | None = None
     ) -> DiskImage:
         """Enforce strict write guard: only tracked clones inside artifact_root."""
         artifact_root = self._artifact_root_resolved()
@@ -976,7 +1015,7 @@ class SessionManager:
         image_path: Path | str,
         guest_path: str = "::/",
         *,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> str:
         """List files in a disk image (read-only)."""
         path = Path(image_path).expanduser().resolve()
@@ -990,7 +1029,7 @@ class SessionManager:
         guest_path: str,
         local_path: Path | str,
         *,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> Path:
         """Extract a guest file from a disk image to an explicit file path."""
         path = Path(image_path).expanduser().resolve()
@@ -1014,7 +1053,7 @@ class SessionManager:
         local_path: Path | str,
         guest_path: str,
         *,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> None:
         """Copy a host file into a tracked cloned disk image."""
         image = self._require_writable_disk(image_path, partition_offset=partition_offset)
@@ -1025,7 +1064,7 @@ class SessionManager:
         image_path: Path | str,
         guest_path: str,
         *,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> None:
         """Create a directory inside a tracked cloned disk image."""
         image = self._require_writable_disk(image_path, partition_offset=partition_offset)
@@ -1037,7 +1076,7 @@ class SessionManager:
         guest_path: str,
         *,
         tree: bool = False,
-        partition_offset: int = 1024,
+        partition_offset: int | None = None,
     ) -> None:
         """Remove a file or directory tree from a tracked cloned disk image."""
         image = self._require_writable_disk(image_path, partition_offset=partition_offset)

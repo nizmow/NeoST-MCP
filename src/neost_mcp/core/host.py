@@ -129,7 +129,7 @@ class NeoSTHost:
         return self._mouse
 
     def prepare_image(self, source: Path | str, *,
-                      partition_offset: int = 1024,
+                      partition_offset: int | None = None,
                       destination_name: str = "disk.img",
                       require_paths: Sequence[str] = ()) -> DiskImage:
         """Clone an ACSI disk image into this host's output directory.

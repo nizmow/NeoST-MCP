@@ -46,6 +46,7 @@ EXPECTED_TOOLS = {
     "peek",
     "probe_add",
     "read_logs",
+    "disk_create_ahdi",
     "disk_clone",
     "disk_ls",
     "disk_copy_in",
@@ -319,6 +320,16 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         {"image_path": str(master), "guest_path": "::/TEST"},
                     )
                     self.assertTrue(bad_write.is_error)
+
+                    # Create disposable AHDI FAT16 image directly via MCP
+                    ahdi_res = await client.call_tool(
+                        "disk_create_ahdi",
+                        {"size_mb": 4, "label": "MCPHD", "copy_files": [str(local_prg)]},
+                    )
+                    self.assertFalse(ahdi_res.is_error)
+                    assert ahdi_res.structured_content is not None
+                    self.assertEqual(ahdi_res.structured_content["partition_offset"], 512)
+                    self.assertTrue(Path(ahdi_res.structured_content["path"]).is_file())
 
                     # Clone into artifact_root and mutate safely.
                     clone_res = await client.call_tool(

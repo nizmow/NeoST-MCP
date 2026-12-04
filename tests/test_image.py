@@ -5,12 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 import os
+import struct
 import tempfile
 import threading
 import unittest
 from unittest import mock
 
-from neost_mcp.core.image import DiskImage, MagiCImage, validate_guest_path
+from neost_mcp.core.image import (
+    DiskImage,
+    MagiCImage,
+    _atari_checksum_16,
+    detect_partition_offset,
+    validate_guest_path,
+)
 
 
 class DiskImageTests(unittest.TestCase):
@@ -157,6 +164,126 @@ class DiskImageTests(unittest.TestCase):
                 img.copy_out("::/DISK.IMG", img_path)
             with self.assertRaisesRegex(ValueError, "disk image itself"):
                 img.copy_out("::/DISK.IMG", link_path)
+
+    def test_detect_partition_offset_ahdi_mbr_and_superfloppy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            # 1. AHDI image with partition 0 at sector 2 (offset 1024) and partition 1 at sector 20
+            ahdi_img = root / "ahdi.img"
+            sec0 = bytearray(512)
+            struct.pack_into(">I", sec0, 0x1C2, 100)
+            # Slot 0: inactive -> skipped
+            sec0[0x1C6] = 0x00
+            sec0[0x1C7:0x1CA] = b"GEM"
+            struct.pack_into(">II", sec0, 0x1CA, 1, 10)
+            # Slot 1: active GEM at sector 2
+            sec0[0x1D2] = 0x01
+            sec0[0x1D3:0x1D6] = b"GEM"
+            struct.pack_into(">II", sec0, 0x1D6, 2, 18)
+            # Slot 2: active BGM at sector 20
+            sec0[0x1DE] = 0x01
+            sec0[0x1DF:0x1E2] = b"BGM"
+            struct.pack_into(">II", sec0, 0x1E2, 20, 40)
+            ahdi_img.write_bytes(bytes(sec0) + b"\x00" * (99 * 512))
+
+            self.assertEqual(detect_partition_offset(ahdi_img), 1024)
+            self.assertEqual(detect_partition_offset(ahdi_img, partition_index=1), 20 * 512)
+            self.assertEqual(DiskImage(ahdi_img).partition_offset, 1024)
+            # Explicit override still wins
+            self.assertEqual(DiskImage(ahdi_img, partition_offset=512).partition_offset, 512)
+
+            # 2. DOS MBR image with partition 0 at LBA 63
+            mbr_img = root / "mbr.img"
+            mbr = bytearray(512)
+            mbr[0x1BE] = 0x80
+            mbr[0x1BE + 4] = 0x06  # FAT16
+            struct.pack_into("<II", mbr, 0x1BE + 8, 63, 100)
+            mbr[510:512] = b"\x55\xAA"
+            mbr_img.write_bytes(bytes(mbr) + b"\x00" * (200 * 512))
+            self.assertEqual(detect_partition_offset(mbr_img), 63 * 512)
+            self.assertEqual(DiskImage(mbr_img).partition_offset, 63 * 512)
+
+            # 3. Unpartitioned FAT superfloppy (0x55AA but empty partition table)
+            floppy_img = root / "superfloppy.img"
+            bpb = bytearray(512)
+            bpb[0:3] = b"\xEB\x3C\x90"
+            bpb[510:512] = b"\x55\xAA"
+            floppy_img.write_bytes(bytes(bpb) + b"\x00" * (100 * 512))
+            self.assertEqual(detect_partition_offset(floppy_img), 0)
+            self.assertEqual(DiskImage(floppy_img).partition_offset, 0)
+
+    def test_create_ahdi_fat16_writes_valid_ahdi_and_fat16_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hello = root / "HELLO.TXT"
+            hello.write_bytes(b"Hello Atari ST!\r\n" * 100)  # > 1 cluster (1024 B)
+            empty = root / "EMPTY.DAT"
+            empty.write_bytes(b"")
+
+            img_path = root / "hd.img"
+            img = DiskImage.create_ahdi_fat16(
+                img_path,
+                size_mb=8,
+                label="TOSTER",
+                copy_files=[hello, (empty, "::/EMPTY.DAT")],
+            )
+            self.assertEqual(img.partition_offset, 512)
+            self.assertTrue(img.is_clone)
+            self.assertEqual(img_path.stat().st_size, 8 * 1024 * 1024)
+            self.assertEqual(detect_partition_offset(img_path), 512)
+
+            data = img_path.read_bytes()
+            ahdi = data[:512]
+            self.assertEqual(struct.unpack_from(">I", ahdi, 0x1C2)[0], 16384)
+            self.assertEqual(ahdi[0x1C6], 0x01)
+            self.assertEqual(ahdi[0x1C7:0x1CA], b"GEM")
+            self.assertEqual(struct.unpack_from(">II", ahdi, 0x1CA), (1, 16383))
+            self.assertNotEqual(_atari_checksum_16(ahdi), 0x1234)
+
+            bpb = data[512:1024]
+            self.assertEqual(struct.unpack_from("<H", bpb, 0x0B)[0], 512)
+            self.assertEqual(bpb[0x0D], 2)  # 2 sectors/cluster
+            spf = struct.unpack_from("<H", bpb, 0x16)[0]
+            self.assertEqual(bpb[0x2B:0x36], b"TOSTER     ")
+            self.assertEqual(bpb[0x36:0x3E], b"FAT16   ")
+
+            fat1 = data[1024:1024 + spf * 512]
+            fat2 = data[1024 + spf * 512:1024 + 2 * spf * 512]
+            self.assertEqual(fat1, fat2)
+            self.assertEqual(fat1[:4], b"\xF8\xFF\xFF\xFF")
+            # HELLO.TXT is 1700 bytes -> 2 clusters (2 -> 3 -> 0xFFFF)
+            self.assertEqual(struct.unpack_from("<HH", fat1, 4), (3, 0xFFFF))
+
+            root_off = 1024 + 2 * spf * 512
+            root_dir = data[root_off:root_off + 32 * 512]
+            self.assertEqual(root_dir[0:11], b"TOSTER     ")
+            self.assertEqual(root_dir[11], 0x08)
+            self.assertEqual(root_dir[32:43], b"HELLO   TXT")
+            self.assertEqual(struct.unpack_from("<H", root_dir, 32 + 26)[0], 2)
+            self.assertEqual(struct.unpack_from("<I", root_dir, 32 + 28)[0], len(hello.read_bytes()))
+            self.assertEqual(root_dir[64:75], b"EMPTY   DAT")
+            self.assertEqual(struct.unpack_from("<H", root_dir, 64 + 26)[0], 0)
+            self.assertEqual(struct.unpack_from("<I", root_dir, 64 + 28)[0], 0)
+
+            data_off = root_off + 32 * 512
+            self.assertEqual(data[data_off:data_off + len(hello.read_bytes())], hello.read_bytes())
+
+            # Larger (>16 MiB) image uses BGM partition ID
+            bgm_path = root / "big.img"
+            DiskImage.create_ahdi_fat16(bgm_path, size_mb=20)
+            self.assertEqual(bgm_path.read_bytes()[0x1C7:0x1CA], b"BGM")
+            self.assertEqual(detect_partition_offset(bgm_path), 512)
+
+            # Invalid parameters rejected
+            with self.assertRaises(FileExistsError):
+                DiskImage.create_ahdi_fat16(img_path, size_mb=8)
+            with self.assertRaises(ValueError):
+                DiskImage.create_ahdi_fat16(root / "tiny.img", size_mb=1)
+            with self.assertRaises(ValueError):
+                DiskImage.create_ahdi_fat16(root / "badlbl.img", label="TOOLONGLABEL")
+            with self.assertRaises(ValueError):
+                DiskImage.create_ahdi_fat16(root / "badname.img", copy_files=[(hello, "toolongfilename.txt")])
 
     def test_require_paths_checks_each_requested_entry(self):
         success = SimpleNamespace(returncode=0, stdout="")

@@ -95,7 +95,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 
 ---
 
-## MCP Tool Reference (33 Tools)
+## MCP Tool Reference (34 Tools)
 
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
@@ -141,6 +141,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 ### 5. Media & Disk Preparation
 | Tool | Description |
 |---|---|
+| `disk_create_ahdi` | Create a disposable non-bootable Atari AHDI + FAT16 ACSI image inside `artifact_root` |
 | `disk_clone` | Atomically clone a disk image into `artifact_root` (reflink when supported) and register it writable |
 | `disk_ls` | List files inside a FAT image via `mtools` (read-only; `guest_path` must use `::` prefix) |
 | `disk_copy_in` | Copy a host file into a tracked cloned disk image |
@@ -166,7 +167,7 @@ NeoST-MCP keeps a strict two-layer separation so CI and regression scripts can i
 
 ```text
 MCP Client (Antigravity / Claude / Cursor / etc.)
-  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 33 tools)
+  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 34 tools)
        ├─ neost_mcp/sessions.py  Multi-session manager, per-session locks, idle reaper, disk guard
        ├─ neost_mcp/keymap.py    Atari ST IKBD scancode tables (us, uk, de) + named keys/chords
        ├─ neost_mcp/config.py    Zero-config defaults + TOML config + env overrides + profiles

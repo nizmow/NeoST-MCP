@@ -17,7 +17,7 @@ from .common import (
     sha256,
 )
 from .host import NeoSTHost
-from .image import DiskImage, MagiCImage, validate_guest_path
+from .image import DiskImage, MagiCImage, detect_partition_offset, validate_guest_path
 from .screen import (
     Box,
     bbox_inside,
@@ -44,6 +44,7 @@ __all__ = [
     "bbox_inside",
     "create_output",
     "default_artifact_root",
+    "detect_partition_offset",
     "diff_stats",
     "discover_roms",
     "encode_png",
