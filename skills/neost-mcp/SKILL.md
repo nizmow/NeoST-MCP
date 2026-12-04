@@ -19,8 +19,8 @@ Start by calling `neost_info` if you don't know which ROMs or named profiles are
 
 Booting TOS or MagiC takes hundreds to thousands of frames. Avoid re-booting on every test step:
 
-1. Start the session and advance through boot (`run_frames`).
-2. Verify boot visually with `screenshot` (don't assume a frame count alone proves the desktop or application loaded).
+1. Start the session and advance through boot: use `run_until_change` first when waiting for an app launch or initial screen draw, then `run_until_stable(session_id, return_image=True)` to wait for redraws to settle and inspect the PNG in a single tool call.
+2. Verify boot visually from the screenshot (don't assume a frame count alone proves the desktop or application loaded).
 3. Save a checkpoint with `save_state(session_id, slot=0)`.
 4. Iterate by restoring with `load_state(session_id, slot=0)` between experiments.
 

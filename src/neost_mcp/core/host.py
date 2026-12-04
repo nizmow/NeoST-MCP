@@ -220,6 +220,19 @@ class NeoSTHost:
             timeout=timeout,
         )
 
+    def run_until_change(
+        self,
+        *,
+        step: int = 15,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> Observation:
+        return self.server.run_until_change(
+            step=step,
+            max_frames=max_frames,
+            timeout=timeout,
+        )
+
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
         return self.server.press_key(scancode, frames=frames)
 

@@ -348,6 +348,55 @@ class NeoSTServer:
             f"(frame={obs.frame}, screen={obs.screen})"
         )
 
+    def run_until_change(
+        self,
+        *,
+        step: int = 15,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> Observation:
+        """Advance in ``step``-frame chunks until ``obs.screen`` differs from the starting screen.
+
+        Raises ``TimeoutError`` if ``max_frames`` (or overall ``timeout``) is
+        exhausted without a framebuffer hash change; the server remains open.
+        """
+        if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= 10_000_000:
+            raise ValueError("step must be 1..10000000")
+        if (isinstance(max_frames, bool) or not isinstance(max_frames, int) or
+                not 0 <= max_frames <= 10_000_000):
+            raise ValueError("max_frames must be 0..10000000")
+        deadline: float | None = None
+        if timeout is not None:
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
+                    not math.isfinite(timeout) or timeout <= 0):
+                raise ValueError("timeout must be positive")
+            deadline = time.monotonic() + float(timeout)
+
+        obs = self.observe()
+        initial_screen = obs.screen
+        advanced = 0
+
+        while advanced < max_frames:
+            chunk = min(step, max_frames - advanced)
+            call_timeout: float | None = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"run_until_change timed out after {advanced} frames "
+                        f"(frame={obs.frame}, screen={obs.screen})"
+                    )
+                call_timeout = remaining
+            obs = self.run_frames(chunk, timeout=call_timeout)
+            advanced += chunk
+            if obs.screen != initial_screen:
+                return obs
+
+        raise TimeoutError(
+            f"screen did not change within {max_frames} frames "
+            f"(frame={obs.frame}, screen={obs.screen})"
+        )
+
     def play(self, script: str, timeout: float | None = None) -> Observation:
         return self._observation(self._request("play " + self._arg(script), timeout))
 

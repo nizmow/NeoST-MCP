@@ -69,6 +69,12 @@ class FakeServer:
         self.events.append(("run_until_stable", step, stable_steps, max_frames))
         return self._obs()
 
+    def run_until_change(self, *, step: int = 15,
+                         max_frames: int = 2_000, timeout=None) -> Observation:
+        self.frame += step
+        self.events.append(("run_until_change", step, max_frames))
+        return self._obs()
+
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
         self.frame += frames
         self.events.append(("press", scancode, frames))
@@ -151,6 +157,21 @@ class SessionManagerTests(unittest.TestCase):
             unstable = manager.run_until_stable(sid, step=10, stable_steps=2, max_frames=50)
             self.assertFalse(unstable["stable"])
             self.assertEqual(unstable["frames_advanced"], 50)
+            self.assertEqual(len(manager.list_sessions()), 1)
+
+            # run_until_change returns changed=True when screen changes, changed=False at max_frames.
+            changed = manager.run_until_change(sid, step=15, max_frames=200)
+            self.assertTrue(changed["changed"])
+            self.assertEqual(changed["frames_advanced"], 15)
+            self.assertNotEqual(changed["screen"], changed["initial_screen"])
+
+            def never_change(*, step=15, max_frames=2000, timeout=None):
+                server.frame += max_frames
+                raise TimeoutError(f"screen did not change within {max_frames} frames")
+            server.run_until_change = never_change
+            unchanged = manager.run_until_change(sid, step=10, max_frames=30)
+            self.assertFalse(unchanged["changed"])
+            self.assertEqual(unchanged["frames_advanced"], 30)
             self.assertEqual(len(manager.list_sessions()), 1)
 
             manager.type_text(sid, "Hi\n", layout="us")

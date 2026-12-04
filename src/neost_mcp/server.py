@@ -129,6 +129,60 @@ def _parse_region(region: list[int] | None) -> Box | None:
     return (left, top, right, bottom)
 
 
+def _capture_record_screenshot(
+    record: SessionRecord,
+    *,
+    frame: int,
+    name: str | None,
+) -> tuple[dict[str, Any], bytes]:
+    """Capture PPM + PNG inside ``record.artifact_dir/screenshots`` under ``record.lock``."""
+    shots_dir = record.artifact_dir / "screenshots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    if name is None:
+        record.screenshot_counter += 1
+        ppm_path = shots_dir / f"frame-{frame:06d}-{record.screenshot_counter:04d}.ppm"
+    else:
+        requested = _sanitize_relative_path(shots_dir, name, label="screenshot name")
+        ppm_path = (
+            requested if requested.suffix.lower() == ".ppm"
+            else requested.with_suffix(".ppm")
+        )
+        ppm_path.parent.mkdir(parents=True, exist_ok=True)
+    png_path = ppm_path.with_suffix(".png")
+    record.host.server.screenshot(ppm_path)
+    width, height, png_bytes = ppm_to_png_bytes(ppm_path)
+    png_path.write_bytes(png_bytes)
+    return (
+        {
+            "width": width,
+            "height": height,
+            "ppm_path": str(ppm_path),
+            "png_path": str(png_path),
+        },
+        png_bytes,
+    )
+
+
+def _build_image_tool_result(
+    metadata: dict[str, Any],
+    png_bytes: bytes | None,
+    *,
+    return_image: bool,
+) -> types.CallToolResult:
+    content: list[types.TextContent | types.ImageContent] = [
+        types.TextContent(type="text", text=json.dumps(metadata, indent=2))
+    ]
+    if return_image and png_bytes is not None:
+        content.append(
+            types.ImageContent(
+                type="image",
+                data=base64.b64encode(png_bytes).decode("ascii"),
+                mime_type="image/png",
+            )
+        )
+    return types.CallToolResult(content=content, structured_content=metadata)
+
+
 async def _run_sync(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
 
@@ -285,22 +339,98 @@ def create_server(
         stable_steps: int = 2,
         max_frames: int = 2_000,
         timeout: float | None = None,
-    ) -> dict[str, Any]:
+        return_image: bool = False,
+        screenshot_name: str | None = None,
+    ) -> types.CallToolResult:
         """Advance in ``step``-frame chunks until the screen hash stays identical for ``stable_steps`` consecutive steps.
 
         Returns ``stable`` (bool), ``frames_advanced``, and the resulting
         Observation fields (``frame``, ``screen``, optional ``ram``/``probes``).
         If ``max_frames`` is reached without stabilizing (e.g., an animation or
         blinking cursor), returns ``stable: false`` without closing the session.
+
+        Set ``return_image=True`` (and optionally ``screenshot_name``) to
+        capture and return a PNG ``ImageContent`` atomically from the final frame.
         """
-        return await _run_sync(
-            _get_manager().run_until_stable,
-            session_id,
-            step=step,
-            stable_steps=stable_steps,
-            max_frames=max_frames,
-            timeout=timeout,
+        mgr = _get_manager()
+        mgr._validate_step_bounds(
+            step=step, stable_steps=stable_steps, max_frames=max_frames
         )
+
+        def _step_and_capture(record: SessionRecord) -> tuple[dict[str, Any], bytes | None]:
+            if screenshot_name is not None:
+                _sanitize_relative_path(
+                    record.artifact_dir / "screenshots",
+                    screenshot_name,
+                    label="screenshot name",
+                )
+            result = mgr._run_until_stable_locked(
+                record,
+                step=step,
+                stable_steps=stable_steps,
+                max_frames=max_frames,
+                timeout=timeout,
+            )
+            png_bytes: bytes | None = None
+            if return_image or screenshot_name is not None:
+                shot_meta, png_bytes = _capture_record_screenshot(
+                    record, frame=int(result["frame"]), name=screenshot_name
+                )
+                result.update(shot_meta)
+            return result, png_bytes
+
+        metadata, png_bytes = await _run_sync(
+            mgr.execute, session_id, _step_and_capture
+        )
+        return _build_image_tool_result(metadata, png_bytes, return_image=return_image)
+
+    @mcp.tool()
+    async def run_until_change(
+        session_id: str,
+        step: int = 15,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+        return_image: bool = False,
+        screenshot_name: str | None = None,
+    ) -> types.CallToolResult:
+        """Advance in ``step``-frame chunks until the screen hash differs from the starting frame.
+
+        Returns ``changed`` (bool), ``initial_screen``, ``frames_advanced``, and
+        the resulting Observation fields (``frame``, ``screen``, optional
+        ``ram``/``probes``). If ``max_frames`` is reached without a screen
+        change, returns ``changed: false`` without closing the session.
+
+        Set ``return_image=True`` (and optionally ``screenshot_name``) to
+        capture and return a PNG ``ImageContent`` atomically from the final frame.
+        """
+        mgr = _get_manager()
+        mgr._validate_step_bounds(step=step, max_frames=max_frames)
+
+        def _step_and_capture(record: SessionRecord) -> tuple[dict[str, Any], bytes | None]:
+            if screenshot_name is not None:
+                _sanitize_relative_path(
+                    record.artifact_dir / "screenshots",
+                    screenshot_name,
+                    label="screenshot name",
+                )
+            result = mgr._run_until_change_locked(
+                record,
+                step=step,
+                max_frames=max_frames,
+                timeout=timeout,
+            )
+            png_bytes: bytes | None = None
+            if return_image or screenshot_name is not None:
+                shot_meta, png_bytes = _capture_record_screenshot(
+                    record, frame=int(result["frame"]), name=screenshot_name
+                )
+                result.update(shot_meta)
+            return result, png_bytes
+
+        metadata, png_bytes = await _run_sync(
+            mgr.execute, session_id, _step_and_capture
+        )
+        return _build_image_tool_result(metadata, png_bytes, return_image=return_image)
 
     @mcp.tool()
     async def observe(session_id: str) -> dict[str, Any]:
@@ -561,48 +691,21 @@ def create_server(
         def _capture(record: SessionRecord) -> tuple[dict[str, Any], bytes]:
             obs = record.host.server.observe()
             record.last_observation = obs
-            shots_dir = record.artifact_dir / "screenshots"
-            shots_dir.mkdir(parents=True, exist_ok=True)
-            if name is None:
-                record.screenshot_counter += 1
-                ppm_path = shots_dir / f"frame-{obs.frame:06d}-{record.screenshot_counter:04d}.ppm"
-            else:
-                requested = _sanitize_relative_path(shots_dir, name, label="screenshot name")
-                ppm_path = (
-                    requested if requested.suffix.lower() == ".ppm"
-                    else requested.with_suffix(".ppm")
-                )
-                ppm_path.parent.mkdir(parents=True, exist_ok=True)
-            png_path = ppm_path.with_suffix(".png")
-            record.host.server.screenshot(ppm_path)
-            width, height, png_bytes = ppm_to_png_bytes(ppm_path)
-            png_path.write_bytes(png_bytes)
+            shot_meta, png_bytes = _capture_record_screenshot(
+                record, frame=obs.frame, name=name
+            )
             metadata: dict[str, Any] = {
                 "session_id": session_id,
                 "frame": obs.frame,
                 "screen": obs.screen,
-                "width": width,
-                "height": height,
-                "ppm_path": str(ppm_path),
-                "png_path": str(png_path),
+                **shot_meta,
             }
             return metadata, png_bytes
 
         metadata, png_bytes = await _run_sync(
             _get_manager().execute, session_id, _capture
         )
-        content: list[types.TextContent | types.ImageContent] = [
-            types.TextContent(type="text", text=json.dumps(metadata, indent=2))
-        ]
-        if return_image:
-            content.append(
-                types.ImageContent(
-                    type="image",
-                    data=base64.b64encode(png_bytes).decode("ascii"),
-                    mime_type="image/png",
-                )
-            )
-        return types.CallToolResult(content=content, structured_content=metadata)
+        return _build_image_tool_result(metadata, png_bytes, return_image=return_image)
 
     @mcp.tool()
     async def diff_screenshots(
