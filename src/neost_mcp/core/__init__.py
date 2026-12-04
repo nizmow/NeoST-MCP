@@ -1,0 +1,59 @@
+"""Pure-stdlib core library for headless NeoST automation."""
+
+from __future__ import annotations
+
+from .common import (
+    DEFAULT_BUNDLED_ROM,
+    MTOOLS_COMMANDS,
+    acquire_headless,
+    create_output,
+    default_artifact_root,
+    discover_roms,
+    mtools_available,
+    require,
+    resolve_rom,
+    run,
+    run_logged,
+    sha256,
+)
+from .host import NeoSTHost
+from .image import DiskImage, MagiCImage
+from .screen import (
+    Box,
+    bbox_inside,
+    diff_stats,
+    encode_png,
+    ppm_to_png,
+    ppm_to_png_bytes,
+    read_ppm,
+)
+from .server import NeoSTError, NeoSTServer, NeoSTTransportError, Observation
+
+__all__ = [
+    "Box",
+    "DEFAULT_BUNDLED_ROM",
+    "DiskImage",
+    "MTOOLS_COMMANDS",
+    "MagiCImage",
+    "NeoSTError",
+    "NeoSTHost",
+    "NeoSTServer",
+    "NeoSTTransportError",
+    "Observation",
+    "acquire_headless",
+    "bbox_inside",
+    "create_output",
+    "default_artifact_root",
+    "diff_stats",
+    "discover_roms",
+    "encode_png",
+    "mtools_available",
+    "ppm_to_png",
+    "ppm_to_png_bytes",
+    "read_ppm",
+    "require",
+    "resolve_rom",
+    "run",
+    "run_logged",
+    "sha256",
+]

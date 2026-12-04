@@ -1,0 +1,135 @@
+"""Regression checks for PPM parsing, diffing, and stdlib PNG encoding."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+
+from neost_mcp.core.screen import (
+    bbox_inside,
+    diff_stats,
+    encode_png,
+    ppm_to_png,
+    ppm_to_png_bytes,
+    read_ppm,
+)
+
+
+def write_ppm(path: Path, pixels: bytes, width: int = 2, height: int = 2) -> None:
+    path.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
+
+
+def decode_unfiltered_rgb_png(png: bytes) -> tuple[int, int, bytes]:
+    """Minimal PNG decoder/validator for verifying our stdlib encoder."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    chunks: list[tuple[bytes, bytes]] = []
+    while pos < len(png):
+        length = struct.unpack("!I", png[pos:pos + 4])[0]
+        chunk_type = png[pos + 4:pos + 8]
+        data = png[pos + 8:pos + 8 + length]
+        crc = struct.unpack("!I", png[pos + 8 + length:pos + 12 + length])[0]
+        expected_crc = zlib.crc32(data, zlib.crc32(chunk_type)) & 0xFFFFFFFF
+        assert crc == expected_crc, f"CRC mismatch in {chunk_type!r}"
+        chunks.append((chunk_type, data))
+        pos += 12 + length
+    assert pos == len(png)
+    assert chunks[0][0] == b"IHDR"
+    assert chunks[-1] == (b"IEND", b"")
+
+    width, height, depth, color_type, compression, filt, interlace = struct.unpack(
+        "!IIBBBBB", chunks[0][1]
+    )
+    assert (depth, color_type, compression, filt, interlace) == (8, 2, 0, 0, 0)
+    idat = b"".join(data for ctype, data in chunks if ctype == b"IDAT")
+    raw = zlib.decompress(idat)
+    stride = width * 3
+    assert len(raw) == height * (stride + 1)
+    rgb = bytearray()
+    for y in range(height):
+        row_start = y * (stride + 1)
+        assert raw[row_start] == 0
+        rgb.extend(raw[row_start + 1:row_start + 1 + stride])
+    return width, height, bytes(rgb)
+
+
+class ScreenTests(unittest.TestCase):
+    def test_read_ppm_returns_rgb_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "frame.ppm"
+            pixels = bytes(range(12))
+            write_ppm(image, pixels)
+            width, height, payload = read_ppm(image)
+            self.assertEqual((width, height), (2, 2))
+            self.assertEqual(payload, pixels)
+
+    def test_read_ppm_preserves_leading_whitespace_pixel_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "ws-pixel.ppm"
+            # First pixel starts with 0x20 (space) and 0x0A (newline).
+            pixels = b"\x20\x0a\x09\xff\x00\x00"
+            write_ppm(image, pixels, width=2, height=1)
+            width, height, payload = read_ppm(image)
+            self.assertEqual((width, height), (2, 1))
+            self.assertEqual(payload, pixels)
+
+    def test_diff_stats_reports_the_changed_pixel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "first.ppm"
+            second = root / "second.ppm"
+            write_ppm(first, b"\x00\x00\x00\xff\x00\x00"
+                             b"\x00\xff\x00\xff\xff\xff")
+            write_ppm(second, b"\x00\x00\x00\x00\x00\xff"
+                              b"\x00\xff\x00\xff\xff\xff")
+            count, bbox = diff_stats(first, second)
+            self.assertEqual(count, 1)
+            self.assertEqual(bbox, (1, 0, 1, 0))
+            self.assertTrue(bbox_inside(bbox, (0, 0, 2, 2)))
+            self.assertFalse(bbox_inside(bbox, (0, 0, 1, 2)))
+            self.assertEqual(diff_stats(first, second, region=(0, 0, 1, 2))[0], 0)
+
+    def test_truncated_payload_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "bad.ppm"
+            write_ppm(image, b"\x00\x00\x00")
+            with self.assertRaisesRegex(RuntimeError, "truncated"):
+                read_ppm(image)
+
+    def test_encode_png_roundtrips_rgb_and_validates_chunks(self):
+        pixels = bytes([
+            255, 0, 0, 0, 255, 0, 0, 0, 255,
+            10, 20, 30, 40, 50, 60, 255, 255, 255,
+        ])
+        png = encode_png(3, 2, pixels)
+        width, height, decoded = decode_unfiltered_rgb_png(png)
+        self.assertEqual((width, height), (3, 2))
+        self.assertEqual(decoded, pixels)
+
+    def test_ppm_to_png_writes_valid_png_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ppm = root / "shot.ppm"
+            pixels = b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb"
+            write_ppm(ppm, pixels, width=2, height=2)
+
+            width, height, png_bytes = ppm_to_png_bytes(ppm)
+            self.assertEqual((width, height), (2, 2))
+            self.assertEqual(decode_unfiltered_rgb_png(png_bytes), (2, 2, pixels))
+
+            png_path = ppm_to_png(ppm)
+            self.assertEqual(png_path, root / "shot.png")
+            self.assertEqual(png_path.read_bytes(), png_bytes)
+
+    def test_encode_png_rejects_invalid_inputs(self):
+        with self.assertRaises(ValueError):
+            encode_png(0, 2, b"")
+        with self.assertRaises(ValueError):
+            encode_png(2, 2, b"\x00" * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,130 @@
+"""Clone and manipulate disposable Atari FAT disk images via mtools.
+
+This module owns the host-side disk image operations shared by NeoST sessions
+and scenarios. It does not assume a particular guest OS or application layout.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+import shutil
+
+from .common import run
+
+
+class DiskImage:
+    """A writable disk image with an mtools partition selector."""
+
+    def __init__(self, path: Path | str, partition_offset: int = 1024):
+        if isinstance(partition_offset, bool) or not isinstance(partition_offset, int) or partition_offset < 0:
+            raise ValueError("partition_offset must be a non-negative integer")
+        self.path = Path(path)
+        self.partition_offset = partition_offset
+
+    @property
+    def image_spec(self) -> str:
+        """Path in the ``image@@offset`` form accepted by mtools."""
+        return f"{self.path}@@{self.partition_offset}"
+
+    @classmethod
+    def clone(cls, source: Path | str, destination: Path | str, *,
+              partition_offset: int = 1024, timeout: int = 120) -> "DiskImage":
+        """Copy an image, preferring a reflink and falling back to a full copy."""
+        source_path = Path(source)
+        dest_path = Path(destination)
+        if not source_path.is_file():
+            raise RuntimeError(f"source image not found: {source_path}")
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        result = run(["cp", "--reflink=auto", str(source_path), str(dest_path)],
+                     timeout=timeout)
+        if result.returncode:
+            dest_path.unlink(missing_ok=True)
+            try:
+                shutil.copy2(source_path, dest_path)
+            except OSError as error:
+                raise RuntimeError(
+                    f"could not clone {source_path}: {result.stdout.strip() or error}"
+                ) from error
+        return cls(dest_path, partition_offset)
+
+    def require_paths(self, guest_paths: Iterable[str], *,
+                      timeout: int = 30) -> None:
+        """Require the selected partition to contain all specified guest paths."""
+        for guest in guest_paths:
+            result = run(["mdir", "-i", self.image_spec, guest], timeout=timeout)
+            if result.returncode:
+                raise RuntimeError(
+                    f"{self.path} does not contain {guest}: {result.stdout}"
+                )
+
+    def verify_magic(self, guest: str = "::/MAGX.INF",
+                     timeout: int = 30) -> None:
+        """Convenience wrapper requiring a MagiC ``MAGX.INF`` file."""
+        self.require_paths((guest,), timeout=timeout)
+
+    def list_dir(self, guest: str = "::/", *, timeout: int = 30) -> str:
+        """List files at ``guest`` via ``mdir``."""
+        result = run(["mdir", "-i", self.image_spec, guest], timeout=timeout)
+        if result.returncode:
+            raise RuntimeError(f"could not list {guest} in {self.path}: {result.stdout}")
+        return result.stdout
+
+    def mkdir(self, guest: str, timeout: int = 30) -> None:
+        """Create a guest directory; an already-existing directory is fine."""
+        result = run(["mmd", "-i", self.image_spec, guest], timeout=timeout)
+        if result.returncode and "exists" not in result.stdout.lower():
+            raise RuntimeError(f"could not create {guest}: {result.stdout}")
+
+    def exists(self, guest: str, timeout: int = 30) -> bool:
+        """Test a literal guest path without treating media errors as absence."""
+        result = run(["env", "LC_ALL=C", "mdir", "-i", self.image_spec, guest],
+                     timeout=timeout)
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1 and result.stdout.strip() == f'mdir: File "{guest}" not found':
+            return False
+        raise RuntimeError(f"could not inspect {guest}: {result.stdout}")
+
+    def remove(self, guest: str, *, tree: bool = False) -> None:
+        """Ensure a guest path is absent before installing or running a case."""
+        if not self.exists(guest):
+            return
+        result = run(["mdeltree" if tree else "mdel", "-i", self.image_spec, guest],
+                     timeout=60)
+        if result.returncode or self.exists(guest):
+            raise RuntimeError(f"could not remove {guest}: {result.stdout}")
+
+    def copy_in(self, local: Path | str, guest: str, timeout: int = 60) -> None:
+        """Copy one host file into the image."""
+        local_path = Path(local)
+        if not local_path.is_file():
+            raise RuntimeError(f"missing local file: {local_path}")
+        result = run(["mcopy", "-o", "-i", self.image_spec, str(local_path), guest],
+                     timeout=timeout)
+        if result.returncode:
+            raise RuntimeError(
+                f"could not install {local_path.name} as {guest}: {result.stdout}"
+            )
+
+    def copy_out(self, guest: str, local: Path | str, timeout: int = 60) -> None:
+        """Copy one guest file out of the image."""
+        local_path = Path(local)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        result = run(["mcopy", "-o", "-i", self.image_spec, guest, str(local_path)],
+                     timeout=timeout)
+        if result.returncode:
+            raise RuntimeError(
+                f"could not extract {guest} to {local_path}: {result.stdout}"
+            )
+
+    def install(self, files: Iterable[tuple[Path | str, str]] |
+                Mapping[Path | str, str]) -> None:
+        """Copy an ordered bundle of host files to guest paths."""
+        entries = files.items() if isinstance(files, Mapping) else files
+        for local, guest in entries:
+            self.copy_in(local, guest)
+
+
+# Backwards-compatible alias for callers migrating from AKM's neost_image.py.
+MagiCImage = DiskImage

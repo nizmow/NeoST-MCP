@@ -1,0 +1,29 @@
+[tools]
+python = "3.13.7"
+uv = "latest"
+
+# The Linux x86-64 AppImage includes the GUI, headless runner and EmuTOS ROMs.
+# Extract once at install time: headless runs must not depend on FUSE.
+[tools."github:habib256/neost"]
+version = "0.6.5"
+os = ["linux/x64"]
+asset_pattern = "NeoST-0.6.5-x86_64.AppImage"
+checksum = "sha256:a37c54c65ef882be8ed8cb1f75f87b548692d53bad13849b6244f0e8a24d3af8"
+format = "raw"
+bin_path = "squashfs-root/usr/bin"
+postinstall = 'cd "$MISE_TOOL_INSTALL_PATH" && "./squashfs-root/usr/bin/NeoST-$MISE_TOOL_VERSION-x86_64.AppImage" --appimage-extract > /dev/null'
+
+[tasks."test:unit"]
+description = "Run unit tests for the pure-stdlib core library (no emulator required)"
+dir = "{{ config_root }}"
+run = "PYTHONPATH=src python3 -m unittest tests/test_common.py tests/test_host.py tests/test_image.py tests/test_screen.py"
+
+[tasks."test:neost-server"]
+description = "Run real-process NeoST server protocol regression tests"
+dir = "{{ config_root }}"
+run = "PYTHONPATH=src python3 -m unittest tests/test_server.py"
+
+[tasks.test]
+description = "Run the full test suite via uv/pytest"
+dir = "{{ config_root }}"
+run = "uv run pytest"
