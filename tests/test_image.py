@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -25,7 +26,42 @@ class DiskImageTests(unittest.TestCase):
             with mock.patch("neost_mcp.core.image.run", return_value=failure):
                 image = DiskImage.clone(source, destination)
             self.assertEqual(image.path, destination)
+            self.assertTrue(image.is_clone)
+            self.assertEqual(image.cloned_from, source.resolve())
             self.assertEqual(destination.read_bytes(), b"disk")
+
+    def test_clone_rejects_same_file_without_deleting_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "master.img"
+            source.write_bytes(b"precious-master")
+            symlink = root / "link.img"
+            symlink.symlink_to(source)
+            hardlink = root / "hard.img"
+            os.link(source, hardlink)
+
+            for target in (source, symlink, hardlink):
+                with self.assertRaisesRegex(ValueError, "differ from source"):
+                    DiskImage.clone(source, target)
+            self.assertEqual(source.read_bytes(), b"precious-master")
+
+    def test_clone_failure_preserves_existing_destination_and_cleans_temp_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.img"
+            destination = root / "existing.img"
+            source.write_bytes(b"source-data")
+            destination.write_bytes(b"keep-me")
+            failure = SimpleNamespace(returncode=1, stdout="cp failed")
+            with (
+                mock.patch("neost_mcp.core.image.run", return_value=failure),
+                mock.patch("neost_mcp.core.image.shutil.copy2", side_effect=OSError("disk full")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "could not clone"):
+                    DiskImage.clone(source, destination)
+            self.assertEqual(destination.read_bytes(), b"keep-me")
+            self.assertEqual(source.read_bytes(), b"source-data")
+            self.assertEqual(list(root.glob(".neost-clone-*")), [])
 
     def test_require_paths_checks_each_requested_entry(self):
         success = SimpleNamespace(returncode=0, stdout="")

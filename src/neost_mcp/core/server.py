@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
 import queue
 import re
+import selectors
 import subprocess
 import threading
+import time
 
 
 class NeoSTError(RuntimeError):
@@ -66,6 +69,8 @@ class NeoSTServer:
         try:
             self._proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           stderr=subprocess.PIPE, bufsize=0)
+            assert self._proc.stdin is not None
+            os.set_blocking(self._proc.stdin.fileno(), False)
             self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
             self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
             self._stdout_thread.start()
@@ -112,6 +117,28 @@ class NeoSTServer:
                 # Keep draining stderr even if the diagnostics destination fails.
                 pass
 
+    def _write_all(self, payload: bytes, deadline: float) -> None:
+        assert self._proc is not None and self._proc.stdin is not None
+        fd = self._proc.stdin.fileno()
+        view = memoryview(payload)
+        sent = 0
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_WRITE)
+            while sent < len(view):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out writing command to NeoST stdin")
+                ready = selector.select(timeout=remaining)
+                if not ready:
+                    raise TimeoutError("timed out writing command to NeoST stdin")
+                try:
+                    written = os.write(fd, view[sent:])
+                except BlockingIOError:
+                    continue
+                if written == 0:
+                    raise BrokenPipeError("NeoST stdin closed during write")
+                sent += written
+
     def _request(self, command: str, timeout: float | None = None) -> str:
         if self._closed or self._proc is None or self._proc.stdin is None:
             raise NeoSTTransportError("NeoST server is closed")
@@ -119,13 +146,17 @@ class NeoSTServer:
         if (not isinstance(limit, (int, float)) or isinstance(limit, bool) or
                 not math.isfinite(limit) or limit <= 0):
             raise ValueError("timeout must be positive")
+        deadline = time.monotonic() + limit
+        payload = (command + "\n").encode("utf-8")
         try:
             self._protocol.write(command + "\n")
             self._protocol.flush()
-            self._proc.stdin.write((command + "\n").encode("utf-8"))
-            self._proc.stdin.flush()
-            line = self._lines.get(timeout=limit)
-        except (OSError, queue.Empty) as error:
+            self._write_all(payload, deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("server response timed out")
+            line = self._lines.get(timeout=remaining)
+        except (OSError, TimeoutError, queue.Empty) as error:
             self._fail("server response timed out or transport failed", error)
         if line is None:
             self._fail("server closed stdout")
@@ -190,8 +221,8 @@ class NeoSTServer:
     def observe(self) -> Observation:
         return self._observation(self._request("observe"))
 
-    def play(self, script: str) -> Observation:
-        return self._observation(self._request("play " + self._arg(script)))
+    def play(self, script: str, timeout: float | None = None) -> Observation:
+        return self._observation(self._request("play " + self._arg(script), timeout))
 
     @staticmethod
     def _scan(code: int) -> None:

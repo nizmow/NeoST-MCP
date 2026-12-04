@@ -13,6 +13,44 @@ from pathlib import Path
 from .image import DiskImage
 from .server import NeoSTError, NeoSTServer, Observation
 
+# Flags that mount raw/writable disk images or load arbitrary neost.cfg files
+# that could mount uncloned master images outside the session artifact dir.
+_DISALLOWED_DISK_FLAGS = frozenset({
+    "--acsi",
+    "--hd",
+    "--sd1",
+    "--sd2",
+    "--from-cfg",
+})
+_USB_FLAGS = frozenset({"--usb1", "--usb2"})
+
+
+def _validate_options(options: Sequence[str]) -> list[str]:
+    """Reject raw CLI flags that would bypass session-owned disk cloning."""
+    validated = [str(opt) for opt in options]
+    index = 0
+    while index < len(validated):
+        token = validated[index]
+        flag, has_eq, eq_value = token.partition("=")
+        if flag in _DISALLOWED_DISK_FLAGS:
+            raise ValueError(
+                f"raw option {flag!r} is disallowed in NeoSTHost; "
+                "use prepare_image() or pass a session-owned cloned DiskImage"
+            )
+        if flag in _USB_FLAGS:
+            spec = eq_value if has_eq else (
+                validated[index + 1] if index + 1 < len(validated) else ""
+            )
+            if spec.startswith("disk:"):
+                raise ValueError(
+                    f"writable USB disk option {flag!r} ({spec!r}) is disallowed "
+                    "in NeoSTHost; use disk-ro: or clone into the session directory"
+                )
+            if not has_eq:
+                index += 1
+        index += 1
+    return validated
+
 
 class NeoSTHost:
     """A booted NeoST session with optional disposable disk image and GEMDOS tree."""
@@ -26,6 +64,9 @@ class NeoSTHost:
         self.rom = Path(rom)
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
+        self.base_options = _validate_options(options)
+        if image is not None:
+            self._validate_session_image(image)
         self.image = image
         if guest_root is not None:
             self.guest_root: Path | None = Path(guest_root)
@@ -35,13 +76,34 @@ class NeoSTHost:
             self.guest_root.mkdir(parents=True, exist_ok=True)
         else:
             self.guest_root = None
-        self.base_options = list(options)
         self.auto = auto
         self.timeout = timeout
         self.slots = slots
         self._server: NeoSTServer | None = None
         self._mouse: tuple[int, int] | None = None
         self._screen: tuple[int, int] | None = None
+
+    def _validate_session_image(self, image: DiskImage) -> Path:
+        """Ensure ``image`` is a session-owned clone inside ``self.output``."""
+        if not isinstance(image, DiskImage):
+            raise TypeError("image must be a DiskImage instance")
+        if not image.is_clone:
+            raise ValueError(
+                "NeoSTHost requires a cloned DiskImage (created via "
+                "DiskImage.clone() or prepare_image()), never a master image"
+            )
+        output_root = self.output.resolve()
+        image_path = image.path.resolve()
+        if not image_path.is_relative_to(output_root) or image_path == output_root:
+            raise ValueError(
+                f"disk image must reside inside session output directory "
+                f"{output_root}: {image.path}"
+            )
+        if image_path.exists() and image_path.stat().st_nlink > 1:
+            raise ValueError(
+                f"disk image must not be hardlinked to another path: {image.path}"
+            )
+        return image_path
 
     @property
     def server(self) -> NeoSTServer:
@@ -65,7 +127,13 @@ class NeoSTHost:
         """
         if self._server is not None:
             raise RuntimeError("prepare the image before starting NeoSTHost")
-        image = DiskImage.clone(source, self.output / destination_name,
+        output_root = self.output.resolve()
+        destination = (self.output / destination_name).resolve()
+        if not destination.is_relative_to(output_root) or destination == output_root:
+            raise ValueError(
+                f"destination_name must stay inside session output directory: {destination_name}"
+            )
+        image = DiskImage.clone(source, destination,
                                 partition_offset=partition_offset)
         if require_paths:
             image.require_paths(require_paths)
@@ -78,9 +146,10 @@ class NeoSTHost:
             return self._server
         server_dir = self.output / "server"
         server_dir.mkdir(exist_ok=True)
-        options = list(self.base_options)
+        options = _validate_options(self.base_options)
         if self.image is not None:
-            options += ["--acsi", str(self.image.path)]
+            image_path = self._validate_session_image(self.image)
+            options += ["--acsi", str(image_path)]
         if self.guest_root is not None:
             options += ["--gemdos", str(self.guest_root)]
         selected_auto = auto if auto is not None else self.auto
@@ -115,8 +184,10 @@ class NeoSTHost:
     def calibrate_mouse(self, screen: tuple[int, int] = (640, 400)) -> tuple[int, int]:
         """Move to the bottom-left screen edge and set a known origin."""
         width, height = screen
-        if width <= 0 or height <= 0:
-            raise ValueError("screen dimensions must be positive")
+        if (isinstance(width, bool) or isinstance(height, bool) or
+                not isinstance(width, int) or not isinstance(height, int) or
+                width <= 0 or height <= 0):
+            raise ValueError("screen dimensions must be positive integers")
         self.server.move(-width, height, step=8, frames=1)
         self._screen = (width, height)
         self._mouse = (0, height - 1)
@@ -136,8 +207,17 @@ class NeoSTHost:
 
     def move_to(self, x: int, y: int) -> tuple[int, int]:
         """Move to absolute guest screen coordinates from the tracked position."""
-        if self._mouse is None:
+        if self._mouse is None or self._screen is None:
             raise RuntimeError("call calibrate_mouse() before move_to()")
+        if (isinstance(x, bool) or isinstance(y, bool) or
+                not isinstance(x, int) or not isinstance(y, int)):
+            raise ValueError("target coordinates must be integers")
+        width, height = self._screen
+        if not (0 <= x < width and 0 <= y < height):
+            raise ValueError(
+                f"target ({x}, {y}) is outside calibrated screen bounds "
+                f"0..{width - 1} x 0..{height - 1}"
+            )
         dx = x - self._mouse[0]
         dy = y - self._mouse[1]
         self.server.move(dx, dy, step=8, frames=1)

@@ -12,9 +12,6 @@ dependencies = [
     "mcp>=1.2.0",
 ]
 
-[project.scripts]
-neost-mcp = "neost_mcp.server:main"
-
 [dependency-groups]
 dev = [
     "pytest>=8.0",

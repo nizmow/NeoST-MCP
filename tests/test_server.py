@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -37,6 +38,39 @@ class ObservationUnitTests(unittest.TestCase):
             "ram": "fedcba9876543210",
             "probes": {"hz": "00000032"},
         })
+
+    def test_blocked_pipe_write_respects_command_timeout_and_reaps_child(self):
+        with tempfile.TemporaryDirectory(prefix="neost-pipe-timeout-") as directory:
+            root = Path(directory)
+            output = create_output(None, parent=root, prefix="artifacts")
+            fake_server = root / "stalled_server.py"
+            fake_server.write_text(
+                "import sys, time\n"
+                "line = sys.stdin.readline()\n"
+                "if line.strip() == 'hello':\n"
+                "    sys.stdout.write('ok fake-1.0\\n')\n"
+                "    sys.stdout.flush()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            server = NeoSTServer(
+                sys.executable,
+                root / "unused.rom",
+                output,
+                options=(str(fake_server),),
+                timeout=5.0,
+            )
+            proc = server._proc
+            assert proc is not None
+            # Payload > Linux default 64 KiB pipe buffer so a blocking write hangs.
+            large_script = "." * 300_000
+            started = time.monotonic()
+            with self.assertRaises(NeoSTTransportError):
+                server.play(large_script, timeout=0.2)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 2.0)
+            self.assertTrue(server.closed)
+            self.assertIsNotNone(proc.poll())
 
 
 class NeoSTServerTests(unittest.TestCase):

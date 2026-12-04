@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -78,7 +79,10 @@ class HostTests(unittest.TestCase):
                          self.root / "artifacts", **kwargs)
 
     def test_start_builds_media_and_auto_options(self):
-        image = DiskImage(self.root / "disk.img", 1024)
+        master = self.root / "master.img"
+        master.write_bytes(b"disk-bytes")
+        image = DiskImage.clone(master, self.root / "artifacts/disk.img",
+                                partition_offset=1024)
         host = self.host(options=["--machine", "megaste"], image=image,
                          auto=r"C:\AUTO\BOOT.PRG", slots=16)
         server = host.start()
@@ -86,9 +90,86 @@ class HostTests(unittest.TestCase):
         self.assertEqual(server.slots, 16)
         self.assertEqual(server.options[:2], ["--machine", "megaste"])
         self.assertIn("--acsi", server.options)
-        self.assertIn(str(image.path), server.options)
+        self.assertIn(str(image.path.resolve()), server.options)
         self.assertIn("--gemdos", server.options)
         self.assertIn("--auto", server.options)
+
+    def test_uncloned_or_external_disk_image_is_rejected(self):
+        master = self.root / "master.img"
+        master.write_bytes(b"master")
+        # Uncloned DiskImage even inside session dir is rejected.
+        in_session_uncloned = self.root / "artifacts/uncloned.img"
+        in_session_uncloned.parent.mkdir(parents=True, exist_ok=True)
+        in_session_uncloned.write_bytes(b"copy")
+        with self.assertRaisesRegex(ValueError, "cloned DiskImage"):
+            self.host(image=DiskImage(in_session_uncloned, 1024))
+
+        # Cloned image outside session output directory is rejected.
+        external_clone = DiskImage.clone(master, self.root / "elsewhere.img")
+        with self.assertRaisesRegex(ValueError, "session output directory"):
+            self.host(image=external_clone)
+
+        # Symlink inside session output pointing outside is rejected.
+        symlink = self.root / "artifacts/symlink.img"
+        symlink.symlink_to(master)
+        with self.assertRaisesRegex(ValueError, "session output directory"):
+            self.host(image=DiskImage(symlink, 1024, cloned_from=master))
+
+        # Hardlink inside session output pointing to master is rejected.
+        hardlink = self.root / "artifacts/hardlink.img"
+        os.link(master, hardlink)
+        with self.assertRaisesRegex(ValueError, "hardlinked"):
+            self.host(image=DiskImage(hardlink, 1024, cloned_from=master))
+
+    def test_raw_disk_mount_options_are_rejected(self):
+        bad_option_lists = [
+            ["--acsi", str(self.root / "master.img")],
+            [f"--acsi={self.root / 'master.img'}"],
+            ["--hd", str(self.root / "master.img")],
+            ["--sd1", str(self.root / "master.img")],
+            ["--sd2", str(self.root / "master.img")],
+            ["--from-cfg", str(self.root / "neost.cfg")],
+            ["--usb1", f"disk:{self.root / 'master.img'}"],
+            [f"--usb2=disk:{self.root / 'master.img'}"],
+        ]
+        for bad_opts in bad_option_lists:
+            with self.subTest(options=bad_opts):
+                with self.assertRaises(ValueError):
+                    self.host(options=bad_opts)
+
+        # Read-only USB disk option remains permitted.
+        host = self.host(options=["--usb1", f"disk-ro:{self.root / 'master.img'}"])
+        self.assertIn("--usb1", host.base_options)
+
+    def test_mutated_options_or_image_before_start_are_rejected(self):
+        host = self.host()
+        host.base_options.extend(["--acsi", str(self.root / "master.img")])
+        with self.assertRaisesRegex(ValueError, "--acsi"):
+            host.start()
+
+        host2 = self.host()
+        host2.image = DiskImage(self.root / "master.img")
+        with self.assertRaisesRegex(ValueError, "cloned DiskImage"):
+            host2.start()
+
+    def test_prepare_image_rejects_escaping_session_directory(self):
+        source = self.root / "master.img"
+        source.write_bytes(b"disk-bytes")
+        host = self.host()
+        with self.assertRaisesRegex(ValueError, "destination_name"):
+            host.prepare_image(source, destination_name="../escaped.img")
+
+    def test_move_to_rejects_out_of_bounds_coordinates(self):
+        with self.host(options=["--machine", "st"]) as host:
+            host.calibrate_mouse((640, 400))
+            host.move_to(100, 50)
+            before_moves = list(host.server.moves)
+            for bad_x, bad_y in [(-1, 50), (640, 50), (100, -1), (100, 400), (True, 10)]:
+                with self.subTest(target=(bad_x, bad_y)):
+                    with self.assertRaises(ValueError):
+                        host.move_to(bad_x, bad_y)
+            self.assertEqual(host.server.moves, before_moves)
+            self.assertEqual(host.mouse_position, (100, 50))
 
     def test_gemdos_can_be_disabled(self):
         host = self.host(options=["--machine", "st", "--no-disk"], enable_gemdos=False)

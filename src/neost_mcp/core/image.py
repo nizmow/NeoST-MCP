@@ -7,8 +7,10 @@ and scenarios. It does not assume a particular guest OS or application layout.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import os
 from pathlib import Path
 import shutil
+import tempfile
 
 from .common import run
 
@@ -16,11 +18,18 @@ from .common import run
 class DiskImage:
     """A writable disk image with an mtools partition selector."""
 
-    def __init__(self, path: Path | str, partition_offset: int = 1024):
+    def __init__(self, path: Path | str, partition_offset: int = 1024, *,
+                 cloned_from: Path | None = None):
         if isinstance(partition_offset, bool) or not isinstance(partition_offset, int) or partition_offset < 0:
             raise ValueError("partition_offset must be a non-negative integer")
         self.path = Path(path)
         self.partition_offset = partition_offset
+        self.cloned_from = Path(cloned_from) if cloned_from is not None else None
+
+    @property
+    def is_clone(self) -> bool:
+        """Whether this DiskImage was created by :meth:`clone`."""
+        return self.cloned_from is not None
 
     @property
     def image_spec(self) -> str:
@@ -30,23 +39,43 @@ class DiskImage:
     @classmethod
     def clone(cls, source: Path | str, destination: Path | str, *,
               partition_offset: int = 1024, timeout: int = 120) -> "DiskImage":
-        """Copy an image, preferring a reflink and falling back to a full copy."""
+        """Copy an image, preferring a reflink and falling back to a full copy.
+
+        Refuses to clone onto the source image itself (including via symlinks or
+        hardlinks) and stages through a temporary file so failure cleanup never
+        deletes the source or a pre-existing destination.
+        """
         source_path = Path(source)
         dest_path = Path(destination)
         if not source_path.is_file():
             raise RuntimeError(f"source image not found: {source_path}")
+        if dest_path.is_dir():
+            raise ValueError(f"destination must be a file path, not a directory: {dest_path}")
+
+        source_resolved = source_path.resolve()
+        dest_resolved = dest_path.resolve()
+        if source_resolved == dest_resolved:
+            raise ValueError(f"destination must differ from source image: {source_path}")
+        if dest_path.exists() and os.path.samefile(source_path, dest_path):
+            raise ValueError(f"destination must differ from source image: {source_path}")
+
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        result = run(["cp", "--reflink=auto", str(source_path), str(dest_path)],
-                     timeout=timeout)
-        if result.returncode:
-            dest_path.unlink(missing_ok=True)
-            try:
-                shutil.copy2(source_path, dest_path)
-            except OSError as error:
-                raise RuntimeError(
-                    f"could not clone {source_path}: {result.stdout.strip() or error}"
-                ) from error
-        return cls(dest_path, partition_offset)
+        with tempfile.TemporaryDirectory(
+            dir=dest_path.parent, prefix=".neost-clone-"
+        ) as tmpdir:
+            staged = Path(tmpdir) / (dest_path.name or "disk.img")
+            result = run(["cp", "--reflink=auto", str(source_path), str(staged)],
+                         timeout=timeout)
+            if result.returncode:
+                staged.unlink(missing_ok=True)
+                try:
+                    shutil.copy2(source_path, staged)
+                except OSError as error:
+                    raise RuntimeError(
+                        f"could not clone {source_path}: {result.stdout.strip() or error}"
+                    ) from error
+            os.replace(staged, dest_path)
+        return cls(dest_path, partition_offset, cloned_from=source_resolved)
 
     def require_paths(self, guest_paths: Iterable[str], *,
                       timeout: int = 30) -> None:
