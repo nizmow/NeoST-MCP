@@ -200,10 +200,16 @@ class NeoSTHost:
         step: int = 30,
         max_frames: int = 20_000,
         timeout: float | None = None,
+        initial: Observation | None = None,
     ) -> Observation:
-        return self.server.run_until(
-            predicate, step=step, max_frames=max_frames, timeout=timeout
-        )
+        kwargs: dict[str, object] = {
+            "step": step,
+            "max_frames": max_frames,
+            "timeout": timeout,
+        }
+        if initial is not None:
+            kwargs["initial"] = initial
+        return self.server.run_until(predicate, **kwargs)
 
     def run_until_stable(
         self,
@@ -212,13 +218,17 @@ class NeoSTHost:
         stable_steps: int = 2,
         max_frames: int = 2_000,
         timeout: float | None = None,
+        initial: Observation | None = None,
     ) -> Observation:
-        return self.server.run_until_stable(
-            step=step,
-            stable_steps=stable_steps,
-            max_frames=max_frames,
-            timeout=timeout,
-        )
+        kwargs: dict[str, object] = {
+            "step": step,
+            "stable_steps": stable_steps,
+            "max_frames": max_frames,
+            "timeout": timeout,
+        }
+        if initial is not None:
+            kwargs["initial"] = initial
+        return self.server.run_until_stable(**kwargs)
 
     def run_until_change(
         self,
@@ -226,12 +236,16 @@ class NeoSTHost:
         step: int = 15,
         max_frames: int = 2_000,
         timeout: float | None = None,
+        initial: Observation | None = None,
     ) -> Observation:
-        return self.server.run_until_change(
-            step=step,
-            max_frames=max_frames,
-            timeout=timeout,
-        )
+        kwargs: dict[str, object] = {
+            "step": step,
+            "max_frames": max_frames,
+            "timeout": timeout,
+        }
+        if initial is not None:
+            kwargs["initial"] = initial
+        return self.server.run_until_change(**kwargs)
 
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
         return self.server.press_key(scancode, frames=frames)

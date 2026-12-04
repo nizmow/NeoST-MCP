@@ -27,7 +27,13 @@ from .screen import (
     ppm_to_png_bytes,
     read_ppm,
 )
-from .server import NeoSTError, NeoSTServer, NeoSTTransportError, Observation
+from .server import (
+    NeoSTError,
+    NeoSTServer,
+    NeoSTTransportError,
+    Observation,
+    WaitTimeoutError,
+)
 
 __all__ = [
     "Box",
@@ -40,6 +46,7 @@ __all__ = [
     "NeoSTServer",
     "NeoSTTransportError",
     "Observation",
+    "WaitTimeoutError",
     "acquire_headless",
     "bbox_inside",
     "create_output",

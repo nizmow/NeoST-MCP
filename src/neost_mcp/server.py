@@ -354,7 +354,7 @@ def create_server(
         """
         mgr = _get_manager()
         mgr._validate_step_bounds(
-            step=step, stable_steps=stable_steps, max_frames=max_frames
+            step=step, stable_steps=stable_steps, max_frames=max_frames, timeout=timeout
         )
 
         def _step_and_capture(record: SessionRecord) -> tuple[dict[str, Any], bytes | None]:
@@ -404,7 +404,7 @@ def create_server(
         capture and return a PNG ``ImageContent`` atomically from the final frame.
         """
         mgr = _get_manager()
-        mgr._validate_step_bounds(step=step, max_frames=max_frames)
+        mgr._validate_step_bounds(step=step, max_frames=max_frames, timeout=timeout)
 
         def _step_and_capture(record: SessionRecord) -> tuple[dict[str, Any], bytes | None]:
             if screenshot_name is not None:
