@@ -15,6 +15,35 @@ import threading
 import time
 
 
+_MOUSE_BUTTON_ALIASES: dict[str, int] = {
+    "left": 1,
+    "right": 2,
+    "both": 3,
+}
+
+
+def normalize_mouse_button(button: int | str) -> int:
+    """Normalize a mouse button selector to NeoST's bitmask (1=left, 2=right, 3=both)."""
+    if isinstance(button, bool):
+        raise ValueError("mouse button must be 1, 2, 3, 'left', 'right', or 'both'")
+    if isinstance(button, int):
+        if button in (1, 2, 3):
+            return button
+        raise ValueError(
+            f"invalid mouse button {button!r}; expected 1, 2, 3, 'left', 'right', or 'both'"
+        )
+    if isinstance(button, str):
+        key = button.strip().lower()
+        if key in _MOUSE_BUTTON_ALIASES:
+            return _MOUSE_BUTTON_ALIASES[key]
+        raise ValueError(
+            f"invalid mouse button {button!r}; expected 1, 2, 3, 'left', 'right', or 'both'"
+        )
+    raise ValueError(
+        f"invalid mouse button {button!r}; expected 1, 2, 3, 'left', 'right', or 'both'"
+    )
+
+
 class NeoSTError(RuntimeError):
     """A command was rejected by NeoST."""
 
@@ -530,40 +559,104 @@ class NeoSTServer:
             raise ValueError("invalid mouse arguments")
         self._request(f"mouse {dx} {dy} {button}")
 
-    def move(self, dx: int, dy: int, *, step: int = 8, frames: int = 1) -> None:
+    def move(self, dx: int, dy: int, *, step: int = 8, frames: int = 1,
+             button: int = 0) -> None:
         """Move by ``dx``/``dy`` in small relative steps.
 
         A single large relative event can exceed the IKBD packet range or TOS's
         per-event clamping. Splitting keeps the motion in the same range as
         NeoST's ``--mouse-at`` ``L/R/U/D`` tokens. ``frames`` advances the
         machine after each step; keep it at 1 unless deliberately batching.
+        ``button`` is the IKBD button bitmask held during motion (0=none, 1=left,
+        2=right, 3=both).
         """
-        if (any(not isinstance(x, int) or isinstance(x, bool) for x in (dx, dy, step, frames)) or
+        if (any(not isinstance(x, int) or isinstance(x, bool) for x in (dx, dy, step, frames, button)) or
                 not -32768 <= dx <= 32767 or not -32768 <= dy <= 32767 or
-                not 1 <= step <= 127 or frames < 0):
+                not 1 <= step <= 127 or not 0 <= frames <= 10_000_000 or
+                not 0 <= button <= 3):
             raise ValueError("invalid move arguments")
         while dx or dy:
             sx = max(-step, min(step, dx))
             sy = max(-step, min(step, dy))
-            self.mouse(sx, sy, 0)
+            self.mouse(sx, sy, button)
             dx -= sx
             dy -= sy
             if frames:
                 self.run_frames(frames)
 
-    def click(self, button: int = 1, *, frames: int = 1) -> Observation:
-        """Click the current mouse position with a held-then-released button.
+    def click(self, button: int | str = 1, *, frames: int = 1,
+              clicks: int = 1, gap_frames: int = 3) -> Observation:
+        """Click the current mouse position one or more times.
 
-        ``frames`` must span at least one frame so the guest sees the press and
-        release as separate events, matching ``--mouse-at``'s ``1`` token.
+        ``button`` accepts ``1``/``"left"``, ``2``/``"right"``, or
+        ``3``/``"both"``. ``frames`` must span at least one frame so the guest
+        sees each press and release as separate events, matching ``--mouse-at``'s
+        ``1`` token. ``clicks`` repeats the cycle (e.g. ``clicks=2`` for a GEM
+        double-click), waiting ``gap_frames`` additional frames between clicks.
         """
-        if (not isinstance(button, int) or isinstance(button, bool) or button not in (1, 2, 3) or
-                not isinstance(frames, int) or isinstance(frames, bool) or frames < 1):
+        btn = normalize_mouse_button(button)
+        if (any(not isinstance(x, int) or isinstance(x, bool) for x in (frames, clicks, gap_frames)) or
+                not 1 <= frames <= 10_000_000 or clicks < 1 or
+                not 0 <= gap_frames <= 10_000_000):
             raise ValueError("invalid click arguments")
-        self.mouse(0, 0, button)
-        self.run_frames(frames)
-        self.mouse(0, 0, 0)
-        return self.run_frames(frames)
+        obs: Observation | None = None
+        for index in range(clicks):
+            if index > 0 and gap_frames > 0:
+                self.run_frames(gap_frames)
+            self.mouse(0, 0, btn)
+            released = False
+            failure: BaseException | None = None
+            try:
+                self.run_frames(frames)
+                self.mouse(0, 0, 0)
+                released = True
+                obs = self.run_frames(frames)
+            except BaseException as error:
+                failure = error
+                raise
+            finally:
+                if not released:
+                    try:
+                        self.mouse(0, 0, 0)
+                    except BaseException:
+                        if failure is None:
+                            raise
+        assert obs is not None
+        return obs
+
+    def drag(self, dx: int, dy: int, *, button: int | str = 1,
+             step: int = 8, frames: int = 1, hold_frames: int = 1) -> Observation:
+        """Hold ``button``, drag relatively by ``(dx, dy)`` in small steps, then release.
+
+        ``hold_frames`` must be at least 1 so the guest registers both the
+        initial press before motion and the final release after motion.
+        """
+        btn = normalize_mouse_button(button)
+        if (any(not isinstance(x, int) or isinstance(x, bool) for x in (dx, dy, step, frames, hold_frames)) or
+                not -32768 <= dx <= 32767 or not -32768 <= dy <= 32767 or
+                not 1 <= step <= 127 or not 0 <= frames <= 10_000_000 or
+                not 1 <= hold_frames <= 10_000_000):
+            raise ValueError("invalid drag arguments")
+        self.mouse(0, 0, btn)
+        released = False
+        failure: BaseException | None = None
+        try:
+            self.run_frames(hold_frames)
+            if dx or dy:
+                self.move(dx, dy, step=step, frames=frames, button=btn)
+            self.mouse(0, 0, 0)
+            released = True
+            return self.run_frames(hold_frames)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            if not released:
+                try:
+                    self.mouse(0, 0, 0)
+                except BaseException:
+                    if failure is None:
+                        raise
 
     def peek(self, address: int, length: int) -> bytes:
         if (not isinstance(address, int) or isinstance(address, bool) or not 0 <= address < 1 << 24 or

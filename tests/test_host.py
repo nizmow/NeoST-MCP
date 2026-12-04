@@ -26,10 +26,14 @@ class FakeServer:
         self.closed = False
         self.moves: list[tuple[int, int]] = []
         self.clicks: list[tuple[int, int]] = []
+        self.click_details: list[tuple[int, int, int, int]] = []
+        self.drags: list[tuple[int, int, int, int, int, int]] = []
         self.saved: list[int] = []
         self.loaded: list[int] = []
         self.frames = 0
         self.shots: list[Path] = []
+        self.screen_size: tuple[int, int] | None = None
+        self.fail_on_drag = False
         FakeServer.instances.append(self)
         if on_spawn is not None:
             on_spawn(self)
@@ -44,13 +48,24 @@ class FakeServer:
 
     def screenshot(self, path):
         self.shots.append(path)
+        if self.screen_size is not None:
+            w, h = self.screen_size
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"P6\n{w} {h}\n255\n".encode("ascii") + b"\x00\x00\x00")
 
-    def move(self, dx, dy, *, step=8, frames=1):
+    def move(self, dx, dy, *, step=8, frames=1, button=0):
         self.moves.append((dx, dy))
 
-    def click(self, button=1, *, frames=1):
+    def click(self, button=1, *, frames=1, clicks=1, gap_frames=3):
         self.clicks.append((button, frames))
+        self.click_details.append((button, frames, clicks, gap_frames))
         return frames
+
+    def drag(self, dx, dy, *, button=1, step=8, frames=1, hold_frames=1):
+        if self.fail_on_drag:
+            raise RuntimeError("simulated drag failure")
+        self.drags.append((dx, dy, button, step, frames, hold_frames))
+        return hold_frames
 
     def save(self, slot):
         self.saved.append(slot)
@@ -230,11 +245,90 @@ class HostTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "before starting"):
             host.prepare_image(self.root / "source.img")
 
-    def test_move_to_requires_calibration(self):
+    def test_move_to_requires_calibration_when_auto_calibrate_disabled(self):
         host = self.host()
         host.start()
         with self.assertRaisesRegex(RuntimeError, "calibrate_mouse"):
-            host.move_to(1, 1)
+            host.move_to(1, 1, auto_calibrate=False)
+        with self.assertRaisesRegex(RuntimeError, "calibrate_mouse"):
+            host.drag(1, 1, 10, 10, auto_calibrate=False)
+
+    def test_lazy_auto_calibration_probes_live_ppm_dimensions(self):
+        with self.host() as host:
+            host.server.screen_size = (320, 200)
+            pos = host.move_to(100, 50)
+            self.assertEqual(pos, (100, 50))
+            self.assertEqual(host.screen_size, (320, 200))
+            self.assertEqual(host.mouse_position, (100, 50))
+            self.assertEqual(host.server.moves, [(-320, 200), (100, -149)])
+            # Temporary probe screenshot is cleaned up.
+            self.assertFalse((self.root / "artifacts/.calibrate-probe.ppm").exists())
+
+    def test_resolution_change_and_load_state_invalidate_mouse_tracking(self):
+        with self.host() as host:
+            host.server.screen_size = (640, 400)
+            host.calibrate_mouse((640, 400))
+            host.move_to(100, 50)
+            self.assertEqual(host.mouse_position, (100, 50))
+
+            # Same resolution keeps calibration intact.
+            host.screenshot("same.ppm")
+            self.assertEqual(host.mouse_position, (100, 50))
+            self.assertEqual(host.screen_size, (640, 400))
+
+            # Resolution switch invalidates cached tracking.
+            host.server.screen_size = (640, 200)
+            host.screenshot("med.ppm")
+            self.assertIsNone(host.mouse_position)
+            self.assertIsNone(host.screen_size)
+
+            # Next absolute click lazily re-calibrates for 640x200 and forwards button/clicks.
+            host.click(200, 100, button="right", frames=2, clicks=2, gap_frames=4)
+            self.assertEqual(host.screen_size, (640, 200))
+            self.assertEqual(host.mouse_position, (200, 100))
+            self.assertEqual(host.server.click_details[-1], (2, 2, 2, 4))
+
+            # load_state also invalidates cached mouse position & screen size.
+            host.load_state(1)
+            self.assertIsNone(host.mouse_position)
+            self.assertIsNone(host.screen_size)
+
+    def test_drag_validates_endpoints_before_moving_and_tracks_position(self):
+        with self.host() as host:
+            host.server.screen_size = (320, 200)
+            # Out-of-bounds destination fails BEFORE calibrating or moving.
+            with self.assertRaisesRegex(ValueError, "outside screen bounds"):
+                host.drag(10, 10, 400, 10)
+            self.assertEqual(host.server.moves, [])
+            self.assertIsNone(host.mouse_position)
+
+            # Valid drag auto-calibrates, moves to start, drags, and updates cursor.
+            host.drag(20, 30, 60, 70, button="left", step=4, frames=2, hold_frames=3)
+            self.assertEqual(host.screen_size, (320, 200))
+            self.assertEqual(host.server.moves, [(-320, 200), (20, -169)])
+            self.assertEqual(host.server.drags, [(40, 40, 1, 4, 2, 3)])
+            self.assertEqual(host.mouse_position, (60, 70))
+
+            # Out-of-bounds drag while calibrated does not move to start.
+            before_moves = list(host.server.moves)
+            with self.assertRaisesRegex(ValueError, "outside calibrated screen bounds"):
+                host.drag(10, 10, 10, 250)
+            self.assertEqual(host.server.moves, before_moves)
+            self.assertEqual(host.mouse_position, (60, 70))
+
+            # Mid-drag failure invalidates tracked mouse position.
+            host.server.fail_on_drag = True
+            with self.assertRaisesRegex(RuntimeError, "simulated drag failure"):
+                host.drag(10, 10, 30, 30)
+            self.assertIsNone(host.mouse_position)
+
+    def test_click_validates_button_before_moving(self):
+        with self.host() as host:
+            host.calibrate_mouse((640, 400))
+            before_moves = list(host.server.moves)
+            with self.assertRaisesRegex(ValueError, "invalid mouse button"):
+                host.click(100, 50, button="middle")
+            self.assertEqual(host.server.moves, before_moves)
 
     def test_click_requires_both_coordinates(self):
         host = self.host()

@@ -37,6 +37,7 @@ EXPECTED_TOOLS = {
     "mouse_move",
     "mouse_move_rel",
     "mouse_click",
+    "mouse_drag",
     "key_press",
     "key_chord",
     "type_text",
@@ -244,7 +245,62 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert probed.structured_content is not None
                 self.assertIn("vec0", probed.structured_content["probes"])
 
-                # 6. Input: mouse calibration/move/click, keys, typing, joy, play
+                # 6. Input: lazy auto-calibration, double-click, drag, explicit calibrate, keys, typing, joy, play
+                # After load_state above, mouse tracking is uncalibrated; mouse_click(x, y) auto-calibrates.
+                lazy_click = await client.call_tool(
+                    "mouse_click",
+                    {
+                        "session_id": sid,
+                        "x": 120,
+                        "y": 60,
+                        "button": "left",
+                        "clicks": 2,
+                        "gap_frames": 3,
+                    },
+                )
+                self.assertFalse(lazy_click.is_error)
+                assert lazy_click.structured_content is not None
+                self.assertTrue(lazy_click.structured_content["auto_calibrated"])
+                self.assertEqual(lazy_click.structured_content["button"], 1)
+                self.assertEqual(lazy_click.structured_content["clicks"], 2)
+                self.assertEqual(lazy_click.structured_content["position"], [120, 60])
+
+                # Subsequent mouse_drag reuses existing calibration without re-calibrating.
+                drag_res = await client.call_tool(
+                    "mouse_drag",
+                    {
+                        "session_id": sid,
+                        "x1": 120,
+                        "y1": 60,
+                        "x2": 180,
+                        "y2": 90,
+                        "button": "left",
+                        "step": 8,
+                        "frames": 1,
+                        "hold_frames": 1,
+                    },
+                )
+                self.assertFalse(drag_res.is_error)
+                assert drag_res.structured_content is not None
+                self.assertFalse(drag_res.structured_content["auto_calibrated"])
+                self.assertEqual(drag_res.structured_content["from"], [120, 60])
+                self.assertEqual(drag_res.structured_content["to"], [180, 90])
+                self.assertEqual(drag_res.structured_content["position"], [180, 90])
+                self.assertEqual(drag_res.structured_content["button"], 1)
+
+                # Explicit calibrate_mouse without dimensions auto-detects the live screen size.
+                auto_cal = await client.call_tool("calibrate_mouse", {"session_id": sid})
+                self.assertFalse(auto_cal.is_error)
+                assert auto_cal.structured_content is not None
+                self.assertEqual(
+                    auto_cal.structured_content["screen"],
+                    [shot1_meta["width"], shot1_meta["height"]],
+                )
+                self.assertEqual(
+                    auto_cal.structured_content["origin"],
+                    [0, shot1_meta["height"] - 1],
+                )
+
                 cal_res = await client.call_tool(
                     "calibrate_mouse", {"session_id": sid, "width": 640, "height": 400}
                 )
@@ -258,6 +314,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertFalse(mv_res.is_error)
                 assert mv_res.structured_content is not None
                 self.assertEqual(mv_res.structured_content["position"], [100, 50])
+                self.assertFalse(mv_res.structured_content["auto_calibrated"])
 
                 rel_res = await client.call_tool(
                     "mouse_move_rel", {"session_id": sid, "dx": 8, "dy": -8}
@@ -272,6 +329,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertFalse(click_res.is_error)
                 assert click_res.structured_content is not None
                 self.assertEqual(click_res.structured_content["position"], [120, 60])
+                self.assertFalse(click_res.structured_content["auto_calibrated"])
 
                 kp1 = await client.call_tool(
                     "key_press", {"session_id": sid, "scancode": 0x1E, "frames": 1}
@@ -325,7 +383,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
 
                 full_log = await client.call_tool(
                     "read_logs",
-                    {"session_id": sid, "stream": "protocol", "tail_lines": 1000},
+                    {"session_id": sid, "stream": "protocol", "tail_lines": 2000},
                 )
                 self.assertFalse(full_log.is_error)
                 assert full_log.structured_content is not None
@@ -350,6 +408,43 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     "key_press", {"session_id": sid, "scancode": 0x1E, "frames": 100_000}
                 )
                 self.assertTrue(bad_budget.is_error)
+
+                bad_btn = await client.call_tool(
+                    "mouse_click", {"session_id": sid, "button": "middle"}
+                )
+                self.assertTrue(bad_btn.is_error)
+
+                bad_click_budget = await client.call_tool(
+                    "mouse_click", {"session_id": sid, "clicks": 30_000}
+                )
+                self.assertTrue(bad_click_budget.is_error)
+
+                bad_drag_bounds = await client.call_tool(
+                    "mouse_drag",
+                    {"session_id": sid, "x1": 10, "y1": 10, "x2": 9999, "y2": 10},
+                )
+                self.assertTrue(bad_drag_bounds.is_error)
+
+                bad_drag_budget = await client.call_tool(
+                    "mouse_drag",
+                    {
+                        "session_id": sid,
+                        "x1": 10,
+                        "y1": 10,
+                        "x2": 20,
+                        "y2": 20,
+                        "hold_frames": 30_000,
+                    },
+                )
+                self.assertTrue(bad_drag_budget.is_error)
+
+                # After load_state, auto_calibrate=False rejects uncalibrated move.
+                await client.call_tool("load_state", {"session_id": sid, "slot": 1})
+                bad_uncal = await client.call_tool(
+                    "mouse_move",
+                    {"session_id": sid, "x": 10, "y": 10, "auto_calibrate": False},
+                )
+                self.assertTrue(bad_uncal.is_error)
 
                 # 10. Clean close
                 close_res = await client.call_tool("session_close", {"session_id": sid})

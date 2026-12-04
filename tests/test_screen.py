@@ -15,6 +15,7 @@ from neost_mcp.core.screen import (
     ppm_to_png,
     ppm_to_png_bytes,
     read_ppm,
+    read_ppm_dimensions,
 )
 
 
@@ -129,6 +130,25 @@ class ScreenTests(unittest.TestCase):
             encode_png(0, 2, b"")
         with self.assertRaises(ValueError):
             encode_png(2, 2, b"\x00" * 3)
+
+    def test_read_ppm_dimensions_parses_header_and_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plain = root / "plain.ppm"
+            write_ppm(plain, b"\x00" * (320 * 200 * 3), width=320, height=200)
+            self.assertEqual(read_ppm_dimensions(plain), (320, 200))
+
+            commented = root / "commented.ppm"
+            long_comment = b"# " + (b"x" * 700) + b"\n"
+            commented.write_bytes(
+                b"P6\n" + long_comment + b"640 200\n# maxval\n255\n" + b"\x00" * 6
+            )
+            self.assertEqual(read_ppm_dimensions(commented), (640, 200))
+
+            bad = root / "bad.ppm"
+            bad.write_bytes(b"P5\n640 400\n255\n")
+            with self.assertRaisesRegex(RuntimeError, "unsupported NeoST screenshot"):
+                read_ppm_dimensions(bad)
 
 
 if __name__ == "__main__":
