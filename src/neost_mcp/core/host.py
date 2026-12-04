@@ -8,11 +8,28 @@ belong to callers.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import os
 from pathlib import Path
+import tempfile
 
 from .image import DiskImage
 from .screen import read_ppm_dimensions
 from .server import NeoSTError, NeoSTServer, Observation, normalize_mouse_button
+
+
+def _move_frames(dx: int, dy: int, *, step: int = 8, frames: int = 1) -> int:
+    """Return the exact number of guest frames ``NeoSTServer.move`` will advance."""
+    if (dx == 0 and dy == 0) or frames == 0:
+        return 0
+    steps = (max(abs(dx), abs(dy)) + step - 1) // step
+    return steps * frames
+
+
+def _validate_max_frames(max_frames: int | None) -> None:
+    if max_frames is not None and (
+        isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 0
+    ):
+        raise ValueError("max_frames must be a non-negative integer")
 
 # Flags that mount raw/writable disk images or load arbitrary neost.cfg files
 # that could mount uncloned master images outside the session artifact dir.
@@ -90,6 +107,8 @@ class NeoSTHost:
         self._server: NeoSTServer | None = None
         self._mouse: tuple[int, int] | None = None
         self._screen: tuple[int, int] | None = None
+        self._calibrated_live_screen: tuple[int, int] | None = None
+        self._calibration_count: int = 0
 
     def _validate_session_image(self, image: DiskImage) -> Path:
         """Ensure ``image`` is a session-owned clone inside ``self.output``."""
@@ -134,6 +153,11 @@ class NeoSTHost:
         """Calibrated screen dimensions ``(width, height)``, or None if uncalibrated."""
         return self._screen
 
+    @property
+    def calibration_count(self) -> int:
+        """Number of mouse calibration sweeps completed on this host."""
+        return self._calibration_count
+
     def note_screen_size(self, width: int, height: int) -> bool:
         """Invalidate cached mouse tracking if the live framebuffer resolution changed.
 
@@ -143,9 +167,15 @@ class NeoSTHost:
                 not isinstance(width, int) or not isinstance(height, int) or
                 width <= 0 or height <= 0):
             raise ValueError("screen dimensions must be positive integers")
-        if self._screen is not None and (width, height) != self._screen:
+        expected = (
+            self._calibrated_live_screen
+            if self._calibrated_live_screen is not None
+            else self._screen
+        )
+        if expected is not None and (width, height) != expected:
             self._mouse = None
             self._screen = None
+            self._calibrated_live_screen = None
             return True
         return False
 
@@ -281,35 +311,65 @@ class NeoSTHost:
     def chord(self, scancodes: Sequence[int], frames: int = 1) -> Observation:
         return self.server.chord(scancodes, frames=frames)
 
-    def _detect_screen_size(self) -> tuple[int, int]:
-        """Probe the live framebuffer dimensions via a temporary PPM screenshot."""
-        probe = self.output / ".calibrate-probe.ppm"
-        try:
-            probe.unlink(missing_ok=True)
-        except OSError:
-            pass
+    def probe_screen_size(self) -> tuple[int, int] | None:
+        """Probe live framebuffer dimensions via a unique temporary PPM, or None if unavailable."""
+        fd, raw_path = tempfile.mkstemp(
+            dir=self.output,
+            prefix=".calibrate-probe-",
+            suffix=".ppm",
+        )
+        os.close(fd)
+        probe = Path(raw_path)
         try:
             self.server.screenshot(probe)
-            if probe.is_file():
+            if probe.is_file() and probe.stat().st_size > 0:
                 return read_ppm_dimensions(probe)
         finally:
             try:
                 probe.unlink(missing_ok=True)
             except OSError:
                 pass
-        return (640, 400)
+        return None
 
-    def _ensure_calibrated(self, points: Sequence[tuple[int, int]], *,
-                           auto_calibrate: bool, caller: str) -> tuple[int, int]:
-        """Ensure mouse calibration is active and every target point is within bounds."""
+    def _run_calibration(
+        self,
+        screen: tuple[int, int],
+        live_screen: tuple[int, int] | None,
+    ) -> tuple[int, int]:
+        width, height = screen
+        self._mouse = None
+        self._screen = None
+        self._calibrated_live_screen = None
+        self.server.move(-width, height, step=8, frames=1)
+        self._screen = (width, height)
+        self._mouse = (0, height - 1)
+        self._calibrated_live_screen = live_screen
+        self._calibration_count += 1
+        return self._mouse
+
+    def _plan_absolute(
+        self,
+        points: Sequence[tuple[int, int]],
+        *,
+        auto_calibrate: bool,
+        caller: str,
+    ) -> tuple[bool, tuple[int, int], tuple[int, int] | None, tuple[int, int], int]:
+        """Validate targets, probe live screen dimensions, and plan any calibration sweep.
+
+        Returns ``(needs_calibration, screen, live_screen, current_pos, cal_frames)``
+        without advancing any guest frames.
+        """
         for x, y in points:
             if (isinstance(x, bool) or isinstance(y, bool) or
                     not isinstance(x, int) or not isinstance(y, int)):
                 raise ValueError("target coordinates must be integers")
+        live = self.probe_screen_size()
+        if live is not None:
+            self.note_screen_size(live[0], live[1])
         if self._mouse is None or self._screen is None:
             if not auto_calibrate:
                 raise RuntimeError(f"call calibrate_mouse() before {caller}()")
-            screen = self._detect_screen_size()
+            screen = live if live is not None else (640, 400)
             width, height = screen
             for x, y in points:
                 if not (0 <= x < width and 0 <= y < height):
@@ -317,8 +377,8 @@ class NeoSTHost:
                         f"target ({x}, {y}) is outside screen bounds "
                         f"0..{width - 1} x 0..{height - 1}"
                     )
-            self.calibrate_mouse(screen)
-        assert self._screen is not None
+            cal_frames = _move_frames(-width, height, step=8, frames=1)
+            return True, screen, live, (0, height - 1), cal_frames
         width, height = self._screen
         for x, y in points:
             if not (0 <= x < width and 0 <= y < height):
@@ -326,26 +386,54 @@ class NeoSTHost:
                     f"target ({x}, {y}) is outside calibrated screen bounds "
                     f"0..{width - 1} x 0..{height - 1}"
                 )
-        return self._screen
+        return False, self._screen, live, self._mouse, 0
 
-    def calibrate_mouse(self, screen: tuple[int, int] | None = None) -> tuple[int, int]:
+    def _move_to_calibrated(self, x: int, y: int) -> tuple[int, int]:
+        assert self._mouse is not None
+        dx = x - self._mouse[0]
+        dy = y - self._mouse[1]
+        try:
+            self.server.move(dx, dy, step=8, frames=1)
+        except BaseException:
+            self._mouse = None
+            raise
+        self._mouse = (x, y)
+        return self._mouse
+
+    def calibrate_mouse(
+        self,
+        screen: tuple[int, int] | None = None,
+        *,
+        max_frames: int | None = None,
+    ) -> tuple[int, int]:
         """Move to the bottom-left screen edge and set a known origin.
 
         When ``screen`` is ``None``, probes the live framebuffer dimensions
-        via a temporary screenshot (falling back to ``(640, 400)``).
+        via a unique temporary screenshot (falling back to ``(640, 400)``).
         """
-        resolved = self._detect_screen_size() if screen is None else screen
+        _validate_max_frames(max_frames)
+        if screen is not None:
+            width, height = screen
+            if (isinstance(width, bool) or isinstance(height, bool) or
+                    not isinstance(width, int) or not isinstance(height, int) or
+                    width <= 0 or height <= 0):
+                raise ValueError("screen dimensions must be positive integers")
+            sweep_frames = _move_frames(-width, height, step=8, frames=1)
+            if max_frames is not None and sweep_frames > max_frames:
+                raise ValueError(
+                    f"calibration sweep frames ({sweep_frames}) exceeds limit {max_frames}"
+                )
+            live = self.probe_screen_size()
+            return self._run_calibration((width, height), live)
+        live = self.probe_screen_size()
+        resolved = live if live is not None else (640, 400)
         width, height = resolved
-        if (isinstance(width, bool) or isinstance(height, bool) or
-                not isinstance(width, int) or not isinstance(height, int) or
-                width <= 0 or height <= 0):
-            raise ValueError("screen dimensions must be positive integers")
-        self._mouse = None
-        self._screen = None
-        self.server.move(-width, height, step=8, frames=1)
-        self._screen = (width, height)
-        self._mouse = (0, height - 1)
-        return self._mouse
+        sweep_frames = _move_frames(-width, height, step=8, frames=1)
+        if max_frames is not None and sweep_frames > max_frames:
+            raise ValueError(
+                f"calibration sweep frames ({sweep_frames}) exceeds limit {max_frames}"
+            )
+        return self._run_calibration(resolved, live)
 
     def move_rel(self, dx: int, dy: int, *, step: int = 8, frames: int = 1) -> None:
         """Move relatively by ``dx``/``dy`` and update tracked coordinates if calibrated."""
@@ -364,52 +452,109 @@ class NeoSTHost:
                 new_y = max(0, min(height - 1, new_y))
             self._mouse = (new_x, new_y)
 
-    def move_to(self, x: int, y: int, *, auto_calibrate: bool = True) -> tuple[int, int]:
+    def move_to(
+        self,
+        x: int,
+        y: int,
+        *,
+        auto_calibrate: bool = True,
+        max_frames: int | None = None,
+    ) -> tuple[int, int]:
         """Move to absolute guest screen coordinates from the tracked position.
 
-        When uncalibrated and ``auto_calibrate`` is ``True`` (the default),
-        probes live screen dimensions and calibrates automatically first.
+        Checks live framebuffer dimensions before reusing cached tracking, and
+        when uncalibrated (or after a resolution change) calibrates
+        automatically if ``auto_calibrate`` is ``True``.
         """
-        self._ensure_calibrated([(x, y)], auto_calibrate=auto_calibrate, caller="move_to")
-        assert self._mouse is not None
-        dx = x - self._mouse[0]
-        dy = y - self._mouse[1]
-        try:
-            self.server.move(dx, dy, step=8, frames=1)
-        except BaseException:
-            self._mouse = None
-            raise
-        self._mouse = (x, y)
-        return self._mouse
+        _validate_max_frames(max_frames)
+        needs_cal, screen, live, cur_pos, cal_frames = self._plan_absolute(
+            [(x, y)], auto_calibrate=auto_calibrate, caller="move_to"
+        )
+        move_frames = _move_frames(x - cur_pos[0], y - cur_pos[1], step=8, frames=1)
+        total_frames = cal_frames + move_frames
+        if max_frames is not None and total_frames > max_frames:
+            raise ValueError(
+                f"mouse move frames ({total_frames}) exceeds limit {max_frames}"
+            )
+        if needs_cal:
+            self._run_calibration(screen, live)
+        return self._move_to_calibrated(x, y)
 
-    def click(self, x: int | None = None, y: int | None = None,
-              button: int | str = 1, *, frames: int = 1,
-              clicks: int = 1, gap_frames: int = 3,
-              auto_calibrate: bool = True) -> Observation:
+    def click(
+        self,
+        x: int | None = None,
+        y: int | None = None,
+        button: int | str = 1,
+        *,
+        frames: int = 1,
+        clicks: int = 1,
+        gap_frames: int = 3,
+        auto_calibrate: bool = True,
+        max_frames: int | None = None,
+    ) -> Observation:
         """Click at the current position, or move to ``(x, y)`` first."""
+        _validate_max_frames(max_frames)
         btn = normalize_mouse_button(button)
         if (any(not isinstance(v, int) or isinstance(v, bool) for v in (frames, clicks, gap_frames)) or
                 not 1 <= frames <= 10_000_000 or clicks < 1 or
                 not 0 <= gap_frames <= 10_000_000):
             raise ValueError("invalid click arguments")
+        click_frames = clicks * 2 * frames + (clicks - 1) * gap_frames
         if x is not None or y is not None:
             if x is None or y is None:
                 raise ValueError("pass both x and y, or neither")
-            self.move_to(x, y, auto_calibrate=auto_calibrate)
+            needs_cal, screen, live, cur_pos, cal_frames = self._plan_absolute(
+                [(x, y)], auto_calibrate=auto_calibrate, caller="move_to"
+            )
+            move_frames = _move_frames(x - cur_pos[0], y - cur_pos[1], step=8, frames=1)
+            total_frames = cal_frames + move_frames + click_frames
+            if max_frames is not None and total_frames > max_frames:
+                raise ValueError(
+                    f"click frames ({total_frames}) exceeds limit {max_frames}"
+                )
+            if needs_cal:
+                self._run_calibration(screen, live)
+            self._move_to_calibrated(x, y)
+        elif max_frames is not None and click_frames > max_frames:
+            raise ValueError(
+                f"click frames ({click_frames}) exceeds limit {max_frames}"
+            )
         return self.server.click(btn, frames=frames, clicks=clicks, gap_frames=gap_frames)
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, *,
-             button: int | str = 1, step: int = 8, frames: int = 1,
-             hold_frames: int = 1, auto_calibrate: bool = True) -> Observation:
+    def drag(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        *,
+        button: int | str = 1,
+        step: int = 8,
+        frames: int = 1,
+        hold_frames: int = 1,
+        auto_calibrate: bool = True,
+        max_frames: int | None = None,
+    ) -> Observation:
         """Move to ``(x1, y1)``, hold ``button``, drag to ``(x2, y2)``, and release."""
+        _validate_max_frames(max_frames)
         btn = normalize_mouse_button(button)
         if (any(not isinstance(v, int) or isinstance(v, bool) for v in (step, frames, hold_frames)) or
                 not 1 <= step <= 127 or not 0 <= frames <= 10_000_000 or
                 not 1 <= hold_frames <= 10_000_000):
             raise ValueError("invalid drag arguments")
-        self._ensure_calibrated([(x1, y1), (x2, y2)],
-                                auto_calibrate=auto_calibrate, caller="drag")
-        self.move_to(x1, y1, auto_calibrate=False)
+        needs_cal, screen, live, cur_pos, cal_frames = self._plan_absolute(
+            [(x1, y1), (x2, y2)], auto_calibrate=auto_calibrate, caller="drag"
+        )
+        start_move_frames = _move_frames(x1 - cur_pos[0], y1 - cur_pos[1], step=8, frames=1)
+        drag_frames = 2 * hold_frames + _move_frames(x2 - x1, y2 - y1, step=step, frames=frames)
+        total_frames = cal_frames + start_move_frames + drag_frames
+        if max_frames is not None and total_frames > max_frames:
+            raise ValueError(
+                f"drag frames ({total_frames}) exceeds limit {max_frames}"
+            )
+        if needs_cal:
+            self._run_calibration(screen, live)
+        self._move_to_calibrated(x1, y1)
         try:
             obs = self.server.drag(
                 x2 - x1,
@@ -432,6 +577,7 @@ class NeoSTHost:
         obs = self.server.load(slot)
         self._mouse = None
         self._screen = None
+        self._calibrated_live_screen = None
         return obs
 
     def close(self) -> None:

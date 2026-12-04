@@ -130,7 +130,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 ### 3. Input
 | Tool | Description |
 |---|---|
-| `calibrate_mouse` | Sweep IKBD mouse to bottom-left origin (auto-detects live screen size when `width`/`height` omitted) |
+| `calibrate_mouse` | Sweep IKBD mouse to bottom-left origin (auto-detects live screen size when both `width` and `height` are omitted; single dimension defaults the other to `640` / `400`) |
 | `mouse_move` | Move to absolute `(x, y)` coordinates (bounds-checked; lazy auto-calibration when `auto_calibrate=True`) |
 | `mouse_move_rel` | Move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
 | `mouse_click` | Optional move to `(x, y)` + click (`button`: `1`/`"left"`, `2`/`"right"`, `3`/`"both"`; `clicks=2` + `gap_frames` for double-click; lazy `auto_calibrate`) |

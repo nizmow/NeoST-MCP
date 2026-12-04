@@ -308,6 +308,29 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert cal_res.structured_content is not None
                 self.assertEqual(cal_res.structured_content["origin"], [0, 399])
 
+                # Single-dimension calibration preserves legacy default for the omitted dimension.
+                cal_h_only = await client.call_tool(
+                    "calibrate_mouse", {"session_id": sid, "height": 200}
+                )
+                self.assertFalse(cal_h_only.is_error)
+                assert cal_h_only.structured_content is not None
+                self.assertEqual(cal_h_only.structured_content["screen"], [640, 200])
+                self.assertEqual(cal_h_only.structured_content["origin"], [0, 199])
+
+                cal_w_only = await client.call_tool(
+                    "calibrate_mouse", {"session_id": sid, "width": 320}
+                )
+                self.assertFalse(cal_w_only.is_error)
+                assert cal_w_only.structured_content is not None
+                self.assertEqual(cal_w_only.structured_content["screen"], [320, 400])
+                self.assertEqual(cal_w_only.structured_content["origin"], [0, 399])
+
+                # Re-sync to full 640x400 for subsequent move/rel/click checks.
+                cal_res2 = await client.call_tool(
+                    "calibrate_mouse", {"session_id": sid, "width": 640, "height": 400}
+                )
+                self.assertFalse(cal_res2.is_error)
+
                 mv_res = await client.call_tool(
                     "mouse_move", {"session_id": sid, "x": 100, "y": 50}
                 )
@@ -383,7 +406,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
 
                 full_log = await client.call_tool(
                     "read_logs",
-                    {"session_id": sid, "stream": "protocol", "tail_lines": 2000},
+                    {"session_id": sid, "stream": "protocol", "tail_lines": 5000},
                 )
                 self.assertFalse(full_log.is_error)
                 assert full_log.structured_content is not None
@@ -568,6 +591,58 @@ class MCPServerIntegrationTests(unittest.TestCase):
             protocol_log = (artifact_dir / "server" / "protocol.log").read_text(encoding="utf-8")
             # Lifespan shutdown must have sent quit cleanly to neost-headless.
             self.assertIn("quit", protocol_log)
+
+        anyio.run(_scenario)
+
+    def test_mouse_tools_enforce_total_frame_budget_before_advancing_frames(self):
+        async def _scenario() -> None:
+            # Budget of 20 frames is smaller than any auto-detected calibration sweep
+            # (320x200 needs 40 frames; 640x400 needs 80 frames).
+            cfg = Config(
+                artifact_root=self.artifact_root,
+                max_sessions=2,
+                idle_timeout=60.0,
+                max_run_frames=20,
+            )
+            server = create_server(config=cfg)
+            async with Client(server) as client:
+                start_res = await client.call_tool(
+                    "session_start", {"profile": "emutos-st", "timeout": 30.0}
+                )
+                self.assertFalse(start_res.is_error)
+                assert start_res.structured_content is not None
+                sid = start_res.structured_content["session_id"]
+
+                before = (await client.call_tool("observe", {"session_id": sid})).structured_content
+                assert before is not None
+                start_frame = before["frame"]
+
+                # Auto-detected calibrate_mouse exceeds 20-frame budget -> error, 0 frames advanced.
+                bad_cal = await client.call_tool("calibrate_mouse", {"session_id": sid})
+                self.assertTrue(bad_cal.is_error)
+
+                # Uncalibrated mouse_move, mouse_click(x, y), and mouse_drag exceed budget -> 0 frames advanced.
+                bad_mv = await client.call_tool(
+                    "mouse_move", {"session_id": sid, "x": 100, "y": 50}
+                )
+                self.assertTrue(bad_mv.is_error)
+
+                bad_click = await client.call_tool(
+                    "mouse_click", {"session_id": sid, "x": 100, "y": 50, "button": "left"}
+                )
+                self.assertTrue(bad_click.is_error)
+
+                bad_drag = await client.call_tool(
+                    "mouse_drag",
+                    {"session_id": sid, "x1": 10, "y1": 10, "x2": 18, "y2": 10},
+                )
+                self.assertTrue(bad_drag.is_error)
+
+                after = (await client.call_tool("observe", {"session_id": sid})).structured_content
+                assert after is not None
+                self.assertEqual(after["frame"], start_frame)
+
+                await client.call_tool("session_close", {"session_id": sid})
 
         anyio.run(_scenario)
 

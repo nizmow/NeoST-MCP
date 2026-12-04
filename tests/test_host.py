@@ -227,7 +227,8 @@ class HostTests(unittest.TestCase):
         self.assertEqual(server.saved, [2])
         self.assertEqual(server.loaded, [2])
         self.assertTrue(server.closed)
-        self.assertEqual(server.shots, [self.root / "artifacts/frame.ppm"])
+        self.assertIn(self.root / "artifacts/frame.ppm", server.shots)
+        self.assertEqual(list((self.root / "artifacts").glob(".calibrate-probe-*")), [])
 
     def test_prepare_image_clones_and_optionally_verifies_paths(self):
         source = self.root / "master.img"
@@ -262,7 +263,92 @@ class HostTests(unittest.TestCase):
             self.assertEqual(host.mouse_position, (100, 50))
             self.assertEqual(host.server.moves, [(-320, 200), (100, -149)])
             # Temporary probe screenshot is cleaned up.
-            self.assertFalse((self.root / "artifacts/.calibrate-probe.ppm").exists())
+            self.assertEqual(list((self.root / "artifacts").glob(".calibrate-probe-*")), [])
+
+    def test_auto_calibration_preserves_existing_probe_filename(self):
+        with self.host() as host:
+            sentinel = self.root / "artifacts/.calibrate-probe.ppm"
+            sentinel.write_bytes(b"keep-me")
+            host.server.screen_size = (320, 200)
+            host.calibrate_mouse()
+            host.move_to(10, 10)
+            self.assertEqual(sentinel.read_bytes(), b"keep-me")
+            self.assertEqual(list((self.root / "artifacts").glob(".calibrate-probe-*")), [])
+
+    def test_mode_switch_without_screenshot_recalibrates_on_move_click_and_drag(self):
+        with self.host() as host:
+            host.server.screen_size = (640, 400)
+            host.calibrate_mouse((640, 400))
+            host.move_to(100, 50)
+            self.assertEqual(host.calibration_count, 1)
+            self.assertEqual(host.mouse_position, (100, 50))
+
+            # Guest switches to 320x200 with NO intervening screenshot.
+            host.server.screen_size = (320, 200)
+            before_moves = list(host.server.moves)
+            # Coordinates valid in 640x400 but outside 320x200 must be rejected immediately.
+            with self.assertRaisesRegex(ValueError, "outside screen bounds"):
+                host.move_to(500, 50)
+            self.assertEqual(host.server.moves, before_moves)
+            self.assertIsNone(host.mouse_position)
+
+            # Valid target in 320x200 triggers re-calibration and moves from (0, 199).
+            pos = host.move_to(100, 50)
+            self.assertEqual(pos, (100, 50))
+            self.assertEqual(host.screen_size, (320, 200))
+            self.assertEqual(host.calibration_count, 2)
+            self.assertEqual(host.server.moves[-2:], [(-320, 200), (100, -149)])
+
+            # Switch to 640x200 without screenshot; click re-calibrates automatically.
+            host.server.screen_size = (640, 200)
+            host.click(400, 100, button="left")
+            self.assertEqual(host.screen_size, (640, 200))
+            self.assertEqual(host.mouse_position, (400, 100))
+            self.assertEqual(host.calibration_count, 3)
+            self.assertEqual(host.server.moves[-2:], [(-640, 200), (400, -99)])
+
+            # Switch to 320x200 without screenshot; auto_calibrate=False raises instead of using stale tracking.
+            host.server.screen_size = (320, 200)
+            before_drag_moves = list(host.server.moves)
+            with self.assertRaisesRegex(RuntimeError, "calibrate_mouse"):
+                host.drag(20, 30, 60, 70, auto_calibrate=False)
+            self.assertEqual(host.server.moves, before_drag_moves)
+            self.assertIsNone(host.mouse_position)
+
+            # Re-trying drag with auto_calibrate=True re-calibrates at 320x200 and drags.
+            host.drag(20, 30, 60, 70, auto_calibrate=True)
+            self.assertEqual(host.screen_size, (320, 200))
+            self.assertEqual(host.mouse_position, (60, 70))
+            self.assertEqual(host.calibration_count, 4)
+
+    def test_max_frames_enforced_for_full_calibration_move_click_and_drag(self):
+        with self.host() as host:
+            host.server.screen_size = (640, 400)
+            # Auto-detected calibration sweep is 80 frames (640 / 8).
+            with self.assertRaisesRegex(ValueError, "calibration sweep frames"):
+                host.calibrate_mouse(max_frames=79)
+            self.assertEqual(host.server.moves, [])
+
+            # Uncalibrated move_to(320, 0): sweep 80 + move (dx=320, dy=-399 -> 50 steps) = 130 frames.
+            with self.assertRaisesRegex(ValueError, "mouse move frames"):
+                host.move_to(320, 0, max_frames=129)
+            self.assertEqual(host.server.moves, [])
+
+            # Uncalibrated click(320, 0): sweep 80 + move 50 + click 2 = 132 frames.
+            with self.assertRaisesRegex(ValueError, "click frames"):
+                host.click(320, 0, clicks=1, frames=1, max_frames=131)
+            self.assertEqual(host.server.moves, [])
+            self.assertEqual(host.server.clicks, [])
+
+            # Uncalibrated drag(320, 0, 328, 0): sweep 80 + move 50 + drag (hold 2 + 1 step) = 133 frames.
+            with self.assertRaisesRegex(ValueError, "drag frames"):
+                host.drag(320, 0, 328, 0, step=8, frames=1, hold_frames=1, max_frames=132)
+            self.assertEqual(host.server.moves, [])
+            self.assertEqual(host.server.drags, [])
+
+            # Exact budget succeeds.
+            host.drag(320, 0, 328, 0, step=8, frames=1, hold_frames=1, max_frames=133)
+            self.assertEqual(host.mouse_position, (328, 0))
 
     def test_resolution_change_and_load_state_invalidate_mouse_tracking(self):
         with self.host() as host:

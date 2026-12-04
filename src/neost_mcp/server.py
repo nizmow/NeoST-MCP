@@ -519,23 +519,27 @@ def create_server(
     ) -> dict[str, Any]:
         """Sweep the IKBD mouse to the bottom-left screen origin to sync tracked absolute coordinates.
 
-        When ``width`` and ``height`` are omitted, probes the live framebuffer
-        dimensions automatically.
+        When both ``width`` and ``height`` are omitted, probes the live
+        framebuffer dimensions automatically. When only one is supplied, the
+        omitted dimension defaults to ``640`` (width) or ``400`` (height).
         """
-        if (width is None) != (height is None):
-            raise ValueError("provide both width and height, or neither to auto-detect")
+        mgr = _get_manager()
         screen_arg: tuple[int, int] | None = None
-        if width is not None and height is not None:
-            if (isinstance(width, bool) or isinstance(height, bool) or
-                    not isinstance(width, int) or not isinstance(height, int) or
-                    width <= 0 or height <= 0):
+        if width is not None or height is not None:
+            resolved_width = 640 if width is None else width
+            resolved_height = 400 if height is None else height
+            if (isinstance(resolved_width, bool) or isinstance(resolved_height, bool) or
+                    not isinstance(resolved_width, int) or not isinstance(resolved_height, int) or
+                    resolved_width <= 0 or resolved_height <= 0):
                 raise ValueError("screen dimensions must be positive integers")
-            sweep_frames = (max(width, height) + 7) // 8
+            sweep_frames = (max(resolved_width, resolved_height) + 7) // 8
             _check_frame_budget(sweep_frames, "calibration sweep frames")
-            screen_arg = (width, height)
+            screen_arg = (resolved_width, resolved_height)
 
         def _calibrate(record: SessionRecord) -> dict[str, Any]:
-            origin = record.host.calibrate_mouse(screen_arg)
+            origin = record.host.calibrate_mouse(
+                screen_arg, max_frames=mgr.config.max_run_frames
+            )
             screen = record.host.screen_size
             assert screen is not None
             obs = record.host.server.observe()
@@ -546,7 +550,7 @@ def create_server(
                 "frame": obs.frame,
             }
 
-        return await _run_sync(_get_manager().execute, session_id, _calibrate)
+        return await _run_sync(mgr.execute, session_id, _calibrate)
 
     @mcp.tool()
     async def mouse_move(
@@ -557,23 +561,25 @@ def create_server(
     ) -> dict[str, Any]:
         """Move the mouse to absolute guest screen coordinates ``(x, y)``.
 
-        Auto-calibrates against the live framebuffer size on first use when
-        ``auto_calibrate=True`` (the default).
+        Auto-calibrates against the live framebuffer size on first use (and
+        after resolution changes) when ``auto_calibrate=True`` (the default).
         """
+        mgr = _get_manager()
+
         def _move(record: SessionRecord) -> dict[str, Any]:
-            was_uncalibrated = (
-                record.host.mouse_position is None or record.host.screen_size is None
+            cal_before = record.host.calibration_count
+            pos = record.host.move_to(
+                x, y, auto_calibrate=auto_calibrate, max_frames=mgr.config.max_run_frames
             )
-            pos = record.host.move_to(x, y, auto_calibrate=auto_calibrate)
             obs = record.host.server.observe()
             record.last_observation = obs
             return {
                 "position": [pos[0], pos[1]],
                 "frame": obs.frame,
-                "auto_calibrated": was_uncalibrated,
+                "auto_calibrated": record.host.calibration_count > cal_before,
             }
 
-        return await _run_sync(_get_manager().execute, session_id, _move)
+        return await _run_sync(mgr.execute, session_id, _move)
 
     @mcp.tool()
     async def mouse_move_rel(
@@ -620,8 +626,9 @@ def create_server(
 
         Set ``clicks=2`` for a GEM double-click (with ``gap_frames`` between
         consecutive clicks). When ``(x, y)`` is given and the mouse is not yet
-        calibrated, auto-calibrates on first use if ``auto_calibrate=True``.
+        calibrated (or resolution changed), auto-calibrates if ``auto_calibrate=True``.
         """
+        mgr = _get_manager()
         btn = normalize_mouse_button(button)
         if (any(not isinstance(v, int) or isinstance(v, bool) for v in (frames, clicks, gap_frames)) or
                 frames < 1 or clicks < 1 or gap_frames < 0):
@@ -632,10 +639,7 @@ def create_server(
             raise ValueError("pass both x and y, or neither")
 
         def _click(record: SessionRecord) -> dict[str, Any]:
-            was_uncalibrated = (
-                x is not None
-                and (record.host.mouse_position is None or record.host.screen_size is None)
-            )
+            cal_before = record.host.calibration_count
             obs = record.host.click(
                 x=x,
                 y=y,
@@ -644,6 +648,7 @@ def create_server(
                 clicks=clicks,
                 gap_frames=gap_frames,
                 auto_calibrate=auto_calibrate,
+                max_frames=mgr.config.max_run_frames,
             )
             record.last_observation = obs
             pos = record.host.mouse_position
@@ -651,10 +656,10 @@ def create_server(
             result["position"] = [pos[0], pos[1]] if pos is not None else None
             result["button"] = btn
             result["clicks"] = clicks
-            result["auto_calibrated"] = was_uncalibrated
+            result["auto_calibrated"] = record.host.calibration_count > cal_before
             return result
 
-        return await _run_sync(_get_manager().execute, session_id, _click)
+        return await _run_sync(mgr.execute, session_id, _click)
 
     @mcp.tool()
     async def mouse_drag(
@@ -671,9 +676,10 @@ def create_server(
     ) -> dict[str, Any]:
         """Move to ``(x1, y1)``, hold ``button`` (``1``/``"left"``, ``2``/``"right"``, ``3``/``"both"``), drag smoothly to ``(x2, y2)``, and release.
 
-        Auto-calibrates against the live framebuffer size on first use when
-        ``auto_calibrate=True`` (the default).
+        Auto-calibrates against the live framebuffer size on first use (and
+        after resolution changes) when ``auto_calibrate=True`` (the default).
         """
+        mgr = _get_manager()
         btn = normalize_mouse_button(button)
         if (any(not isinstance(v, int) or isinstance(v, bool)
                 for v in (x1, y1, x2, y2, step, frames, hold_frames)) or
@@ -683,9 +689,7 @@ def create_server(
         _check_frame_budget(2 * hold_frames + drag_steps * frames, "drag frames")
 
         def _drag(record: SessionRecord) -> dict[str, Any]:
-            was_uncalibrated = (
-                record.host.mouse_position is None or record.host.screen_size is None
-            )
+            cal_before = record.host.calibration_count
             obs = record.host.drag(
                 x1,
                 y1,
@@ -696,6 +700,7 @@ def create_server(
                 frames=frames,
                 hold_frames=hold_frames,
                 auto_calibrate=auto_calibrate,
+                max_frames=mgr.config.max_run_frames,
             )
             record.last_observation = obs
             pos = record.host.mouse_position
@@ -704,10 +709,10 @@ def create_server(
             result["to"] = [x2, y2]
             result["position"] = [pos[0], pos[1]] if pos is not None else None
             result["button"] = btn
-            result["auto_calibrated"] = was_uncalibrated
+            result["auto_calibrated"] = record.host.calibration_count > cal_before
             return result
 
-        return await _run_sync(_get_manager().execute, session_id, _drag)
+        return await _run_sync(mgr.execute, session_id, _drag)
 
     @mcp.tool()
     async def key_press(
