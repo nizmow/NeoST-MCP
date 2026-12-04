@@ -361,22 +361,29 @@ wheels = [
 
 [[package]]
 name = "neost-mcp"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
-dependencies = [
+
+[package.optional-dependencies]
+mcp = [
     { name = "mcp" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
     { name = "pytest" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mcp", specifier = ">=2.0.0" }]
+requires-dist = [{ name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.0.0" }]
+provides-extras = ["mcp"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.0" }]
+dev = [
+    { name = "mcp", specifier = ">=2.0.0" },
+    { name = "pytest", specifier = ">=8.0" },
+]
 
 [[package]]
 name = "opentelemetry-api"

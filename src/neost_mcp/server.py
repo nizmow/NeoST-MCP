@@ -8,11 +8,27 @@ from contextlib import asynccontextmanager
 import functools
 import json
 from pathlib import Path
+import sys
 from typing import Any, TypeVar
 
-import anyio
-from mcp import types
-from mcp.server.mcpserver import MCPServer
+_MCP_INSTALL_HINT = (
+    "neost-mcp server requires the optional 'mcp' extra.\n"
+    "Run with:\n"
+    "  uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.2.0[mcp]' neost-mcp\n"
+    "or install:\n"
+    "  pip install 'neost-mcp[mcp]'"
+)
+
+try:
+    import anyio
+    from mcp import types
+    from mcp.server.mcpserver import MCPServer
+    _MCP_IMPORT_ERROR: ModuleNotFoundError | None = None
+except ModuleNotFoundError as _error:
+    anyio = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
+    MCPServer = None  # type: ignore[assignment,misc]
+    _MCP_IMPORT_ERROR = _error
 
 from . import __version__
 from .config import Config, load_config
@@ -128,6 +144,8 @@ def create_server(
     If ``manager`` is omitted, a dedicated ``SessionManager`` is created and
     automatically shut down when the MCP server lifespan exits.
     """
+    if _MCP_IMPORT_ERROR is not None:
+        raise ImportError(_MCP_INSTALL_HINT) from _MCP_IMPORT_ERROR
     owns_manager = manager is None
     active_manager: SessionManager | None = manager
 
@@ -877,6 +895,9 @@ def create_server(
 
 def main() -> None:
     """Console entry point for the ``neost-mcp`` stdio MCP server."""
+    if _MCP_IMPORT_ERROR is not None:
+        print(_MCP_INSTALL_HINT, file=sys.stderr)
+        raise SystemExit(2)
     server = create_server(register_signals=True)
     server.run(transport="stdio")
 
