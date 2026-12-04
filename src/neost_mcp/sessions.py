@@ -35,7 +35,13 @@ from .core.server import (
     Observation,
     WaitTimeoutError,
 )
-from .keymap import parse_key, send_events, type_text
+from .keymap import (
+    detect_rom_keyboard_layout,
+    normalize_layout,
+    parse_key,
+    send_events,
+    type_text,
+)
 
 T = TypeVar("T")
 
@@ -72,6 +78,7 @@ class SessionRecord:
     artifact_dir: Path
     profile: str | None = None
     machine: str | None = None
+    keyboard_layout: str = "us"
     cloned_disk: Path | None = None
     identity: str = ""
     created_at: float = field(default_factory=time.monotonic)
@@ -92,6 +99,7 @@ class SessionRecord:
             "identity": self.identity,
             "profile": self.profile,
             "machine": self.machine,
+            "keyboard_layout": self.keyboard_layout,
             "rom": str(self.rom),
             "artifact_dir": str(self.artifact_dir),
             "cloned_disk": str(self.cloned_disk) if self.cloned_disk is not None else None,
@@ -347,6 +355,7 @@ class SessionManager:
         extra_options: Sequence[str] = (),
         slots: int | None = None,
         timeout: float | None = None,
+        keyboard_layout: str | None = None,
     ) -> dict[str, object]:
         """Start a new isolated headless NeoST session."""
         # Validate inputs before reserving a slot or creating directories.
@@ -398,6 +407,15 @@ class SessionManager:
         )
         eff_rom = rom if rom is not None else (
             selected_profile.rom if selected_profile else None
+        )
+        eff_keyboard_layout: str | None = (
+            normalize_layout(keyboard_layout)
+            if keyboard_layout is not None
+            else (
+                normalize_layout(selected_profile.keyboard_layout)
+                if selected_profile is not None and selected_profile.keyboard_layout is not None
+                else None
+            )
         )
 
         options: list[str] = []
@@ -456,6 +474,11 @@ class SessionManager:
                 app_root=app_root,
                 rom_dir=self.config.rom_dir,
             )
+            detected_layout = (
+                eff_keyboard_layout
+                if eff_keyboard_layout is not None
+                else detect_rom_keyboard_layout(resolved_rom)
+            )
 
             host = NeoSTHost(
                 headless=headless,
@@ -495,6 +518,7 @@ class SessionManager:
                 artifact_dir=artifact_dir,
                 profile=profile,
                 machine=eff_machine,
+                keyboard_layout=detected_layout,
                 cloned_disk=starting_disk,
                 identity=server.identity,
                 created_at=now,
@@ -966,16 +990,17 @@ class SessionManager:
         session_id: str,
         text: str,
         *,
-        layout: str = "us",
+        layout: str | None = None,
         key_frames: int = 1,
         gap_frames: int = 1,
     ) -> Observation:
+        explicit_layout = normalize_layout(layout) if layout is not None else None
         return self.execute(
             session_id,
             lambda record: type_text(
                 record.host.server,
                 text,
-                layout=layout,
+                layout=explicit_layout if explicit_layout is not None else record.keyboard_layout,
                 key_frames=key_frames,
                 gap_frames=gap_frames,
             ),
@@ -986,14 +1011,22 @@ class SessionManager:
         session_id: str,
         key: str,
         *,
-        layout: str = "us",
+        layout: str | None = None,
         frames: int = 1,
     ) -> Observation:
-        codes = parse_key(key, layout=layout)
+        explicit_layout = normalize_layout(layout) if layout is not None else None
         return self.execute(
             session_id,
             lambda record: send_events(
-                record.host.server, [codes], key_frames=frames, gap_frames=0
+                record.host.server,
+                [
+                    parse_key(
+                        key,
+                        layout=explicit_layout if explicit_layout is not None else record.keyboard_layout,
+                    )
+                ],
+                key_frames=frames,
+                gap_frames=0,
             ),
         )
 

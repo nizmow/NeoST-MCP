@@ -99,6 +99,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert started is not None
                 sid = started["session_id"]
                 self.assertTrue(started["alive"])
+                self.assertEqual(started["keyboard_layout"], "us")
 
                 list_res = await client.call_tool("session_list", {})
                 self.assertFalse(list_res.is_error)
@@ -285,7 +286,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 )
                 self.assertFalse(kc.is_error)
                 tt = await client.call_tool(
-                    "type_text", {"session_id": sid, "text": "Hi\n", "layout": "us"}
+                    "type_text", {"session_id": sid, "text": "Hi\n"}
                 )
                 self.assertFalse(tt.is_error)
                 joy = await client.call_tool("joy_set", {"session_id": sid, "port1": 0})

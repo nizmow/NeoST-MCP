@@ -111,7 +111,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | Tool | Description |
 |---|---|
 | `neost_info` | Report discovered `neost-headless` / AppImage, version, ROMs, profiles, `mtools`, and limits |
-| `session_start` | Start an isolated headless session (auto-clones `acsi_source` into a fresh artifact directory) |
+| `session_start` | Start an isolated headless session (auto-clones `acsi_source`; sets `keyboard_layout` via explicit arg > profile > TOS ROM `os_conf` > `us`) |
 | `session_list` | List active sessions with frame count, machine/ROM, uptime, and artifact directory |
 | `session_close` | Send `quit`, verify zero exit status, release slot (keeps artifacts unless `delete_artifacts=True`) |
 
@@ -134,9 +134,9 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | `mouse_move` | Move to calibrated absolute `(x, y)` coordinates (bounds-checked) |
 | `mouse_move_rel` | Move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
 | `mouse_click` | Optional move to `(x, y)` + press/hold/release click (`button`: 1=left, 2=right, 3=both) |
-| `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.) |
+| `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.; `layout` defaults to the session's `keyboard_layout`) |
 | `key_chord` | Hold a sequence of raw Atari ST scancodes (`1..127`) together, then release in reverse |
-| `type_text` | Type literal text mapped to ST scancodes (`us`, `uk`, `de` layouts) |
+| `type_text` | Type literal text mapped to ST scancodes (`layout` defaults to the session's `keyboard_layout`: explicit `session_start` > profile > TOS ROM `os_conf` > `us`; override with `us`, `uk`, `de`) |
 | `joy_set` | Set port 1 (and optional port 0) Atari joystick bitmask (`0..255`) |
 | `play_script` | Execute a raw NeoST `play` input script |
 

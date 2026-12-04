@@ -266,6 +266,7 @@ def create_server(
         extra_options: list[str] | None = None,
         slots: int | None = None,
         timeout: float | None = None,
+        keyboard_layout: str | None = None,
     ) -> dict[str, Any]:
         """Start an isolated headless NeoST session.
 
@@ -274,6 +275,10 @@ def create_server(
         flags in ``extra_options`` (``--acsi``, ``--hd``, ``--sd1``, ``--sd2``,
         ``--from-cfg``, writable ``--usb1``/``--usb2``, or ``--disk`` without
         ``--disk-ro``) are rejected.
+
+        The session's effective ``keyboard_layout`` is resolved in order:
+        explicit ``keyboard_layout`` argument > profile ``keyboard_layout`` >
+        TOS ROM header ``os_conf`` at offset ``0x1C`` > ``"us"``.
         """
         return await _run_sync(
             _get_manager().start_session,
@@ -292,6 +297,7 @@ def create_server(
             extra_options=tuple(extra_options) if extra_options else (),
             slots=slots,
             timeout=timeout,
+            keyboard_layout=keyboard_layout,
         )
 
     @mcp.tool()
@@ -587,10 +593,15 @@ def create_server(
         session_id: str,
         scancode: int | None = None,
         key: str | None = None,
-        layout: str = "us",
+        layout: str | None = None,
         frames: int = 1,
     ) -> dict[str, Any]:
-        """Press and release either a raw Atari ST ``scancode`` (1..127) or a named ``key`` (e.g. ``Return``, ``Escape``, ``F1``, ``Up``, ``Ctrl+C``)."""
+        """Press and release either a raw Atari ST ``scancode`` (1..127) or a named ``key`` (e.g. ``Return``, ``Escape``, ``F1``, ``Up``, ``Ctrl+C``).
+
+        When ``layout`` is omitted, uses the session's effective
+        ``keyboard_layout`` (explicit ``session_start`` > profile > TOS ROM
+        ``os_conf`` > ``"us"``).
+        """
         if (scancode is None) == (key is None):
             raise ValueError("provide exactly one of 'scancode' or 'key'")
         _check_frame_budget(frames, "frames")
@@ -630,11 +641,16 @@ def create_server(
     async def type_text(
         session_id: str,
         text: str,
-        layout: str = "us",
+        layout: str | None = None,
         key_frames: int = 1,
         gap_frames: int = 1,
     ) -> dict[str, Any]:
-        """Type literal text mapped to Atari ST scancodes (layouts: ``us``, ``uk``, ``de``; ``\\n``/``\\t``/``\\b``/``\\x1b`` map to Return/Tab/Backspace/Escape)."""
+        """Type literal text mapped to Atari ST scancodes (``\\n``/``\\t``/``\\b``/``\\x1b`` map to Return/Tab/Backspace/Escape).
+
+        When ``layout`` is omitted, uses the session's effective
+        ``keyboard_layout`` (explicit ``session_start`` > profile > TOS ROM
+        ``os_conf`` > ``"us"``; override with ``us``, ``uk``, or ``de``).
+        """
         if (not isinstance(key_frames, bool) and isinstance(key_frames, int) and
                 not isinstance(gap_frames, bool) and isinstance(gap_frames, int) and
                 key_frames >= 1 and gap_frames >= 0 and text):

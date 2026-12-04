@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -203,3 +204,23 @@ def resolve_rom(explicit: Path | str | None = None,
 def mtools_available() -> dict[str, str | None]:
     """Return a map of mtools commands to their resolved paths (or None)."""
     return {name: shutil.which(name) for name in MTOOLS_COMMANDS}
+
+
+def detect_rom_country_code(rom_path: Path | str) -> int | None:
+    """Read the Atari TOS ROM header ``os_conf`` country code (``os_conf >> 1``).
+
+    Returns ``None`` if the file does not exist, is shorter than 30 bytes, or
+    does not begin with a 68000 ``BRA.S`` (``0x60``) TOS ``OSHEADER``.
+    Standard Atari country codes include ``0=US``, ``1=DE``, ``2=FR``,
+    ``3=UK``, ``4=ES``, ``5=IT``, ``6=SE``, ``7=CH-FR``, ``8=CH-DE``,
+    with ``127`` / ``0x7FFF`` used for multi-language ROMs.
+    """
+    path = Path(rom_path).expanduser()
+    if not path.is_file():
+        return None
+    with path.open("rb") as stream:
+        header = stream.read(0x1E)
+    if len(header) < 0x1E or header[0] != 0x60:
+        return None
+    os_conf = struct.unpack_from(">H", header, 0x1C)[0]
+    return os_conf >> 1

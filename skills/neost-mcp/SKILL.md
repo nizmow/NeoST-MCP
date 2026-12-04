@@ -47,7 +47,7 @@ A clean emulator exit or elapsed frame count does not prove a guest program work
 
 - **Mouse:** NeoST exposes relative IKBD mouse packets only. Always call `calibrate_mouse(session_id, width=..., height=...)` (default `640x400` for ST High mono; use `640x200` for ST Medium or `320x200` for ST Low) before calling `mouse_move(x, y)` or `mouse_click(x, y)`.
 - **Relative moves:** Prefer `mouse_move_rel` with default `step=8` — large single relative deltas can be clamped by TOS/IKBD.
-- **Typing:** Set `layout` on `type_text` to match the booted OS (`"us"`, `"uk"`, or `"de"` — German TOS/MagiC uses QWERTZ and Alt/Alt+Shift for `@ \ [ ] { }`).
+- **Typing:** `type_text` and `key_press` default to the session's effective `keyboard_layout` (precedence: per-call `layout` > `session_start(keyboard_layout=...)` > profile `keyboard_layout` > TOS ROM header `os_conf` auto-detection > `"us"`). Pass an explicit `layout` (`"us"`, `"uk"`, or `"de"`) or set `keyboard_layout` at `session_start` when running an OS override like German MagiC (`KEYB_SYS`) on top of a different base ROM.
 - **Named keys & chords:** Use `key_press(session_id, key="Return")` (or `"Escape"`, `"Tab"`, `"Backspace"`, `"F1"`–`"F10"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"Undo"`, `"Help"`, `"Ctrl+C"`, `"Alt+F4"`). Use `key_press(session_id, scancode=...)` or `key_chord` when you need raw Atari ST scancodes (`1..127`).
 
 ## 6. Memory Inspection & Crash/Hang Triage

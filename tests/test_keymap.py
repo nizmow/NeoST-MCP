@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import struct
+import tempfile
 import unittest
 
+from neost_mcp.core.common import detect_rom_country_code
 from neost_mcp.core.server import Observation
 from neost_mcp.keymap import (
     SCANCODE_ALT,
@@ -15,6 +19,7 @@ from neost_mcp.keymap import (
     SCANCODE_TAB,
     SUPPORTED_LAYOUTS,
     char_to_scancodes,
+    detect_rom_keyboard_layout,
     encode_text,
     lookup_named_key,
     parse_key,
@@ -159,6 +164,53 @@ class KeymapTests(unittest.TestCase):
         empty_target = FakeKeyTarget()
         type_text(empty_target, "", layout="us")
         self.assertEqual(empty_target.events, [("observe",)])
+
+    def test_detect_rom_country_code_and_keyboard_layout(self):
+        def make_rom(path: Path, os_conf: int, *, entry: int = 0x602E) -> Path:
+            hdr = bytearray(0x30)
+            struct.pack_into(">HH", hdr, 0x00, entry, 0x0206)
+            struct.pack_into(">H", hdr, 0x1C, os_conf)
+            path.write_bytes(bytes(hdr))
+            return path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # US NTSC (country=0, pal=0)
+            rom_us = make_rom(root / "tos206us.img", (0 << 1) | 0)
+            self.assertEqual(detect_rom_country_code(rom_us), 0)
+            self.assertEqual(detect_rom_keyboard_layout(rom_us), "us")
+
+            # DE PAL (country=1, pal=1)
+            rom_de = make_rom(root / "tos206de.img", (1 << 1) | 1)
+            self.assertEqual(detect_rom_country_code(rom_de), 1)
+            self.assertEqual(detect_rom_keyboard_layout(rom_de), "de")
+
+            # UK PAL (country=3, pal=1)
+            rom_uk = make_rom(root / "tos206uk.img", (3 << 1) | 1)
+            self.assertEqual(detect_rom_country_code(rom_uk), 3)
+            self.assertEqual(detect_rom_keyboard_layout(rom_uk), "uk")
+
+            # Unsupported country (FR=2) and multi-language (127 / 0x7FFF) fall back to "us"
+            rom_fr = make_rom(root / "etos192fr.img", (2 << 1) | 1)
+            self.assertEqual(detect_rom_country_code(rom_fr), 2)
+            self.assertEqual(detect_rom_keyboard_layout(rom_fr), "us")
+
+            rom_all = make_rom(root / "etos512k.img", 0xFFFF)
+            self.assertEqual(detect_rom_country_code(rom_all), 0x7FFF)
+            self.assertEqual(detect_rom_keyboard_layout(rom_all), "us")
+
+            # Non-TOS / tiny / missing file falls back cleanly
+            tiny = root / "tiny.img"
+            tiny.write_bytes(b"short")
+            self.assertIsNone(detect_rom_country_code(tiny))
+            self.assertEqual(detect_rom_keyboard_layout(tiny), "us")
+
+            non_tos = make_rom(root / "nontos.img", (3 << 1) | 1, entry=0x4E71)
+            self.assertIsNone(detect_rom_country_code(non_tos))
+            self.assertEqual(detect_rom_keyboard_layout(non_tos), "us")
+
+            self.assertIsNone(detect_rom_country_code(root / "missing.img"))
+            self.assertEqual(detect_rom_keyboard_layout(root / "missing.img"), "us")
 
 
 if __name__ == "__main__":
