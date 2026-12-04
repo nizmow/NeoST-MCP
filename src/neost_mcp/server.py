@@ -261,6 +261,30 @@ def create_server(
         return obs.to_dict()
 
     @mcp.tool()
+    async def run_until_stable(
+        session_id: str,
+        step: int = 15,
+        stable_steps: int = 2,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Advance in ``step``-frame chunks until the screen hash stays identical for ``stable_steps`` consecutive steps.
+
+        Returns ``stable`` (bool), ``frames_advanced``, and the resulting
+        Observation fields (``frame``, ``screen``, optional ``ram``/``probes``).
+        If ``max_frames`` is reached without stabilizing (e.g., an animation or
+        blinking cursor), returns ``stable: false`` without closing the session.
+        """
+        return await _run_sync(
+            _get_manager().run_until_stable,
+            session_id,
+            step=step,
+            stable_steps=stable_steps,
+            max_frames=max_frames,
+            timeout=timeout,
+        )
+
+    @mcp.tool()
     async def observe(session_id: str) -> dict[str, Any]:
         """Query the current Observation (frame, screen hash, optional RAM hash and probes) without advancing frames."""
         obs = await _run_sync(_get_manager().observe, session_id)

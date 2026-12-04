@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     "session_list",
     "session_close",
     "run_frames",
+    "run_until_stable",
     "observe",
     "save_state",
     "load_state",
@@ -102,11 +103,20 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert list_res.structured_content is not None
                 self.assertEqual(list_res.structured_content["count"], 1)
 
-                # 3. Run frames & screenshot with PNG ImageContent
+                # 3. Run frames, run_until_stable & screenshot with PNG ImageContent
                 run_res = await client.call_tool("run_frames", {"session_id": sid, "count": 60})
                 self.assertFalse(run_res.is_error)
                 assert run_res.structured_content is not None
                 self.assertEqual(run_res.structured_content["frame"], 60)
+
+                stable_res = await client.call_tool(
+                    "run_until_stable",
+                    {"session_id": sid, "step": 15, "stable_steps": 2, "max_frames": 600},
+                )
+                self.assertFalse(stable_res.is_error)
+                assert stable_res.structured_content is not None
+                self.assertTrue(stable_res.structured_content["stable"])
+                self.assertGreaterEqual(stable_res.structured_content["frames_advanced"], 30)
 
                 shot1_res = await client.call_tool(
                     "screenshot",

@@ -63,6 +63,12 @@ class FakeServer:
         self.events.append(("run", count))
         return self._obs()
 
+    def run_until_stable(self, *, step: int = 15, stable_steps: int = 2,
+                         max_frames: int = 2_000, timeout=None) -> Observation:
+        self.frame += step * stable_steps
+        self.events.append(("run_until_stable", step, stable_steps, max_frames))
+        return self._obs()
+
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
         self.frame += frames
         self.events.append(("press", scancode, frames))
@@ -127,6 +133,25 @@ class SessionManagerTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "0..1000"):
                 manager.run_frames(sid, 1001)
+
+            stable = manager.run_until_stable(sid, step=15, stable_steps=2, max_frames=200)
+            self.assertTrue(stable["stable"])
+            self.assertEqual(stable["frames_advanced"], 30)
+            self.assertEqual(stable["frame"], 40)
+
+            with self.assertRaisesRegex(ValueError, "0..1000"):
+                manager.run_until_stable(sid, max_frames=1001)
+
+            # Reaching max_frames without stabilizing returns stable=False and keeps session alive.
+            server = FakeServer.instances[-1]
+            def never_stabilize(*, step=15, stable_steps=2, max_frames=2000, timeout=None):
+                server.frame += max_frames
+                raise TimeoutError(f"screen did not stabilize within {max_frames} frames")
+            server.run_until_stable = never_stabilize
+            unstable = manager.run_until_stable(sid, step=10, stable_steps=2, max_frames=50)
+            self.assertFalse(unstable["stable"])
+            self.assertEqual(unstable["frames_advanced"], 50)
+            self.assertEqual(len(manager.list_sessions()), 1)
 
             manager.type_text(sid, "Hi\n", layout="us")
             manager.press_named_key(sid, "F1")

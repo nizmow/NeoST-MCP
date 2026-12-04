@@ -193,6 +193,33 @@ class NeoSTHost:
     def run_frames(self, frames: int, timeout: float | None = None) -> Observation:
         return self.server.run_frames(frames, timeout=timeout)
 
+    def run_until(
+        self,
+        predicate: Callable[[Observation], object],
+        *,
+        step: int = 30,
+        max_frames: int = 20_000,
+        timeout: float | None = None,
+    ) -> Observation:
+        return self.server.run_until(
+            predicate, step=step, max_frames=max_frames, timeout=timeout
+        )
+
+    def run_until_stable(
+        self,
+        *,
+        step: int = 15,
+        stable_steps: int = 2,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> Observation:
+        return self.server.run_until_stable(
+            step=step,
+            stable_steps=stable_steps,
+            max_frames=max_frames,
+            timeout=timeout,
+        )
+
     def press_key(self, scancode: int, frames: int = 1) -> Observation:
         return self.server.press_key(scancode, frames=frames)
 

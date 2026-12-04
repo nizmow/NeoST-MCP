@@ -105,6 +105,67 @@ class ObservationUnitTests(unittest.TestCase):
             finally:
                 server._terminate()
 
+    def test_run_until_and_run_until_stable_logic(self):
+        class StubServer:
+            run_until = NeoSTServer.run_until
+            run_until_stable = NeoSTServer.run_until_stable
+
+            def __init__(self, screens: list[str]):
+                self._screens = screens
+                self.frame = 0
+                self.calls: list[int] = []
+
+            def _obs(self) -> Observation:
+                idx = min(len(self.calls), len(self._screens) - 1)
+                return Observation(frame=self.frame, screen=self._screens[idx])
+
+            def observe(self) -> Observation:
+                return self._obs()
+
+            def run_frames(self, count: int, timeout=None) -> Observation:
+                self.calls.append(count)
+                self.frame += count
+                return self._obs()
+
+        # Already satisfied on observe() -> 0 frames advanced.
+        s0 = StubServer(["aaaa" * 4])
+        obs = s0.run_until(lambda o: o.screen == "aaaa" * 4, step=10, max_frames=50)
+        self.assertEqual(obs.frame, 0)
+        self.assertEqual(s0.calls, [])
+
+        # Advances in chunks until predicate matches, clamping trailing chunk.
+        s1 = StubServer(["0000" * 4, "1111" * 4, "2222" * 4])
+        obs1 = s1.run_until(lambda o: o.screen == "2222" * 4, step=15, max_frames=25)
+        self.assertEqual(obs1.frame, 25)
+        self.assertEqual(s1.calls, [15, 10])
+
+        # Predicate never satisfied raises TimeoutError.
+        s2 = StubServer(["0000" * 4])
+        with self.assertRaisesRegex(TimeoutError, "not satisfied"):
+            s2.run_until(lambda o: False, step=10, max_frames=25)
+        self.assertEqual(s2.calls, [10, 10, 5])
+
+        # run_until_stable resets on changes and requires stable_steps full chunks.
+        s3 = StubServer(["a" * 16, "b" * 16, "b" * 16, "c" * 16, "c" * 16, "c" * 16])
+        stable_obs = s3.run_until_stable(step=15, stable_steps=2, max_frames=200)
+        self.assertEqual(stable_obs.screen, "c" * 16)
+        self.assertEqual(stable_obs.frame, 75)
+        self.assertEqual(s3.calls, [15, 15, 15, 15, 15])
+
+        # Short trailing partial chunk (< step) must not count as a stable step.
+        s4 = StubServer(["a" * 16, "a" * 16, "a" * 16])
+        with self.assertRaisesRegex(TimeoutError, "did not stabilize"):
+            s4.run_until_stable(step=15, stable_steps=2, max_frames=20)
+        self.assertEqual(s4.calls, [15, 5])
+
+        # Invalid arguments rejected upfront.
+        with self.assertRaises(TypeError):
+            s0.run_until("not-callable")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            s0.run_until_stable(step=0)
+        with self.assertRaises(ValueError):
+            s0.run_until_stable(stable_steps=0)
+
 
 class NeoSTServerTests(unittest.TestCase):
     @classmethod
@@ -222,6 +283,21 @@ class NeoSTServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.insert("A", Path("bad\nname.st"))
         self.assertEqual(log.read_bytes(), before)
+        self.assertFalse(server.closed)
+
+    def test_run_until_and_run_until_stable_against_real_emutos(self):
+        server = self.start(timeout=60.0)
+        initial = server.observe()
+        changed = server.run_until(
+            lambda obs: obs.screen != initial.screen,
+            step=15,
+            max_frames=600,
+        )
+        self.assertGreater(changed.frame, 0)
+        self.assertNotEqual(changed.screen, initial.screen)
+
+        stable = server.run_until_stable(step=15, stable_steps=2, max_frames=2000)
+        self.assertGreaterEqual(stable.frame, changed.frame + 30)
         self.assertFalse(server.closed)
 
 

@@ -757,6 +757,57 @@ class SessionManager:
             lambda record: record.host.run_frames(count, timeout=timeout),
         )
 
+    def run_until_stable(
+        self,
+        session_id: str,
+        *,
+        step: int = 15,
+        stable_steps: int = 2,
+        max_frames: int = 2_000,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        """Advance in chunks until the framebuffer hash stabilizes or ``max_frames`` is reached."""
+        if (isinstance(step, bool) or not isinstance(step, int) or
+                not 1 <= step <= self.config.max_run_frames):
+            raise ValueError(f"step must be 1..{self.config.max_run_frames}")
+        if isinstance(stable_steps, bool) or not isinstance(stable_steps, int) or stable_steps < 1:
+            raise ValueError("stable_steps must be >= 1")
+        if (isinstance(max_frames, bool) or not isinstance(max_frames, int) or
+                not 0 <= max_frames <= self.config.max_run_frames):
+            raise ValueError(f"max_frames must be 0..{self.config.max_run_frames}")
+
+        def _step(record: SessionRecord) -> dict[str, object]:
+            start_frame = (
+                record.last_observation.frame
+                if record.last_observation is not None
+                else record.host.server.observe().frame
+            )
+            try:
+                obs = record.host.run_until_stable(
+                    step=step,
+                    stable_steps=stable_steps,
+                    max_frames=max_frames,
+                    timeout=timeout,
+                )
+            except TimeoutError as error:
+                obs = record.host.server.observe()
+                record.last_observation = obs
+                if "did not stabilize" in str(error):
+                    return {
+                        "stable": False,
+                        "frames_advanced": max(0, obs.frame - start_frame),
+                        **obs.to_dict(),
+                    }
+                raise
+            record.last_observation = obs
+            return {
+                "stable": True,
+                "frames_advanced": max(0, obs.frame - start_frame),
+                **obs.to_dict(),
+            }
+
+        return self.execute(session_id, _step)
+
     def observe(self, session_id: str) -> Observation:
         return self.execute(session_id, lambda record: record.host.server.observe())
 
