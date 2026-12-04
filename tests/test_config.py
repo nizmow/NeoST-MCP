@@ -42,6 +42,7 @@ class ConfigTests(unittest.TestCase):
                 'mem = "4m"\n'
                 "mono = true\n"
                 'rom = "tos206uk.img"\n'
+                'keyboard_layout = "uk"\n'
                 'extra_options = ["--fastfdc"]\n'
                 "slots = 16\n"
                 "timeout = 60\n",
@@ -63,6 +64,7 @@ class ConfigTests(unittest.TestCase):
                 ["--machine", "megaste", "--mem", "4m", "--mono", "--no-disk", "--fastfdc"],
             )
             self.assertEqual(profile.rom, "tos206uk.img")
+            self.assertEqual(profile.keyboard_layout, "uk")
             self.assertEqual(profile.slots, 16)
             self.assertEqual(profile.timeout, 60.0)
 

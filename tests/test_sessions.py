@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import struct
 import tempfile
 import threading
 import time
@@ -461,6 +462,46 @@ class SessionManagerTests(unittest.TestCase):
                 manager.disk_mkdir(ahdi.path, "::/SUB")
             with self.assertRaises(DiskGuardError):
                 manager.create_ahdi_disk(destination=self.root / "outside.img")
+        finally:
+            manager.shutdown()
+
+    def test_rom_os_conf_sets_default_keyboard_layout_and_allows_overrides(self):
+        # Create a TOS 2.06 UK ROM header (country=3, PAL=1 -> os_conf=0x0007).
+        uk_rom = self.root / "tos206uk.img"
+        hdr = bytearray(0x30)
+        struct.pack_into(">HH", hdr, 0x00, 0x602E, 0x0206)
+        struct.pack_into(">H", hdr, 0x1C, (3 << 1) | 1)
+        uk_rom.write_bytes(bytes(hdr))
+
+        manager = self.make_manager()
+        try:
+            started = manager.start_session(rom=uk_rom)
+            sid = started["session_id"]
+            self.assertEqual(started["keyboard_layout"], "uk")
+            self.assertEqual(manager.list_sessions()[0]["keyboard_layout"], "uk")
+
+            server = FakeServer.instances[-1]
+            server.events.clear()
+            # Omitting layout uses session's UK layout: '\' maps to ISO scancode 0x60 (not US 0x2B).
+            manager.type_text(sid, "\\")
+            self.assertIn(("press", 0x60, 1), server.events)
+
+            server.events.clear()
+            # press_named_key also uses session default layout when layout is omitted.
+            manager.press_named_key(sid, "\\")
+            self.assertIn(("press", 0x60, 1), server.events)
+
+            server.events.clear()
+            # Explicit layout override still takes precedence.
+            manager.type_text(sid, "\\", layout="us")
+            self.assertIn(("press", 0x2B, 1), server.events)
+
+            manager.close_session(sid)
+
+            # Explicit keyboard_layout on start_session overrides ROM detection.
+            started_de = manager.start_session(rom=uk_rom, keyboard_layout="de")
+            self.assertEqual(started_de["keyboard_layout"], "de")
+            manager.close_session(started_de["session_id"])
         finally:
             manager.shutdown()
 

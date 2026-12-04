@@ -15,6 +15,7 @@ from pathlib import Path
 import tomllib
 
 from .core.common import default_artifact_root
+from .keymap import normalize_layout
 
 VALID_MACHINES = frozenset({"st", "megast", "ste", "megaste"})
 VALID_MEMORY_SIZES = frozenset({"256k", "512k", "1m", "2m", "2176k", "2560k", "4m"})
@@ -42,6 +43,7 @@ _KNOWN_PROFILE_KEYS = frozenset({
     "auto",
     "slots",
     "timeout",
+    "keyboard_layout",
 })
 
 
@@ -82,6 +84,7 @@ class Profile:
     auto: str | None = None
     slots: int = 64
     timeout: float | None = None
+    keyboard_layout: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not isinstance(self.name, str):
@@ -103,6 +106,8 @@ class Profile:
         _validate_positive_int(self.slots, "slots", maximum=4096)
         if self.timeout is not None:
             _validate_positive_float(self.timeout, "timeout")
+        if self.keyboard_layout is not None:
+            normalize_layout(self.keyboard_layout)
         if any(not isinstance(opt, str) for opt in self.extra_options):
             raise ValueError("extra_options must be strings")
 
@@ -133,6 +138,7 @@ class Profile:
             "auto": self.auto,
             "slots": self.slots,
             "timeout": self.timeout,
+            "keyboard_layout": self.keyboard_layout,
         }
 
 
@@ -225,6 +231,11 @@ def _parse_profile(name: str, raw: object) -> Profile:
     auto = raw.get("auto")
     if auto is not None and not isinstance(auto, str):
         raise ValueError(f"profile {name!r}.auto must be a string")
+    keyboard_layout = raw.get("keyboard_layout")
+    if keyboard_layout is not None:
+        if not isinstance(keyboard_layout, str):
+            raise ValueError(f"profile {name!r}.keyboard_layout must be a string")
+        keyboard_layout = normalize_layout(keyboard_layout)
     return Profile(
         name=name,
         machine=raw.get("machine"),
@@ -237,6 +248,7 @@ def _parse_profile(name: str, raw: object) -> Profile:
         auto=auto,
         slots=raw.get("slots", 64),
         timeout=raw.get("timeout"),
+        keyboard_layout=keyboard_layout,
     )
 
 

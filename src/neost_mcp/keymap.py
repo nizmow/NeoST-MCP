@@ -7,8 +7,10 @@ standard TOS / EmuTOS ``keyb_us.h``, ``keyb_uk.h``, and ``keyb_de.h`` tables.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Protocol
 
+from .core.common import detect_rom_country_code
 from .core.server import Observation
 
 SCANCODE_ESCAPE = 0x01
@@ -23,6 +25,15 @@ SCANCODE_SPACE = 0x39
 SCANCODE_CAPSLOCK = 0x3A
 
 SUPPORTED_LAYOUTS = ("us", "uk", "de")
+
+# Atari TOS OSHEADER os_conf country codes (os_conf >> 1) mapped to layouts
+# supported by this module. Unknown/unsupported/multi-language codes fall back
+# to the caller's default ("us").
+TOS_COUNTRY_LAYOUTS: dict[int, str] = {
+    0: "us",  # USA
+    1: "de",  # Germany
+    3: "uk",  # United Kingdom
+}
 
 NAMED_KEYS: dict[str, int] = {
     "escape": SCANCODE_ESCAPE,
@@ -178,6 +189,22 @@ def normalize_layout(layout: str) -> str:
             f"unsupported keyboard layout {layout!r}; expected one of {SUPPORTED_LAYOUTS}"
         )
     return key
+
+
+def detect_rom_keyboard_layout(
+    rom_path: Path | str, *, default: str = "us"
+) -> str:
+    """Detect a supported keyboard layout from an Atari TOS/EmuTOS ROM header.
+
+    Inspects ``os_conf`` at byte offset ``0x1C`` (``country = os_conf >> 1``).
+    Falls back to ``default`` (``"us"``) for unsupported, multi-language, or
+    non-TOS files.
+    """
+    fallback = normalize_layout(default)
+    country = detect_rom_country_code(rom_path)
+    if country is None:
+        return fallback
+    return TOS_COUNTRY_LAYOUTS.get(country, fallback)
 
 
 def lookup_named_key(name: str) -> int:

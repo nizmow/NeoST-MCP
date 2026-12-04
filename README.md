@@ -134,9 +134,9 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | `mouse_move` | Move to calibrated absolute `(x, y)` coordinates (bounds-checked) |
 | `mouse_move_rel` | Move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
 | `mouse_click` | Optional move to `(x, y)` + press/hold/release click (`button`: 1=left, 2=right, 3=both) |
-| `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.) |
+| `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.; `layout` defaults to session ROM layout) |
 | `key_chord` | Hold a sequence of raw Atari ST scancodes (`1..127`) together, then release in reverse |
-| `type_text` | Type literal text mapped to ST scancodes (`us`, `uk`, `de` layouts) |
+| `type_text` | Type literal text mapped to ST scancodes (`layout` defaults to session's TOS ROM `os_conf` layout; override with `us`, `uk`, `de`) |
 | `joy_set` | Set port 1 (and optional port 0) Atari joystick bitmask (`0..255`) |
 | `play_script` | Execute a raw NeoST `play` input script |
 
