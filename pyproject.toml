@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "neost-mcp"
 version = "0.1.0"
 description = "Local MCP server and reusable Python harness for headless NeoST Atari ST/STE/MegaSTE emulation"
-readme = "GOAL.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.0.0",
