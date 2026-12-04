@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
 import os
@@ -45,7 +45,8 @@ class Observation:
 class NeoSTServer:
     def __init__(self, executable: Path | str, rom: Path | str, output: Path | str, *,
                  options: Sequence[str] = (), timeout: float = 30.0,
-                 slots: int = 64):
+                 slots: int = 64,
+                 on_spawn: Callable[["NeoSTServer"], None] | None = None):
         if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or
                 not math.isfinite(timeout) or timeout <= 0):
             raise ValueError("timeout must be positive")
@@ -69,6 +70,8 @@ class NeoSTServer:
         try:
             self._proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           stderr=subprocess.PIPE, bufsize=0)
+            if on_spawn is not None:
+                on_spawn(self)
             assert self._proc.stdin is not None
             os.set_blocking(self._proc.stdin.fileno(), False)
             self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
@@ -85,6 +88,16 @@ class NeoSTServer:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    @property
+    def exit_code(self) -> int | None:
+        """Child process exit status if terminated, or None if still running."""
+        return None if self._proc is None else self._proc.poll()
+
+    @property
+    def alive(self) -> bool:
+        """Whether the client is open and the child process is still running."""
+        return not self._closed and self._proc is not None and self._proc.poll() is None
 
     @staticmethod
     def _arg(value: object) -> str:

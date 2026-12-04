@@ -70,7 +70,40 @@ class ObservationUnitTests(unittest.TestCase):
             elapsed = time.monotonic() - started
             self.assertLess(elapsed, 2.0)
             self.assertTrue(server.closed)
+            self.assertFalse(server.alive)
             self.assertIsNotNone(proc.poll())
+
+    def test_alive_becomes_false_when_child_crashes_externally(self):
+        with tempfile.TemporaryDirectory(prefix="neost-crash-") as directory:
+            root = Path(directory)
+            output = create_output(None, parent=root, prefix="artifacts")
+            fake_server = root / "crash_server.py"
+            fake_server.write_text(
+                "import sys, time\n"
+                "line = sys.stdin.readline()\n"
+                "if line.strip() == 'hello':\n"
+                "    sys.stdout.write('ok fake-1.0\\n')\n"
+                "    sys.stdout.flush()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            server = NeoSTServer(
+                sys.executable,
+                root / "unused.rom",
+                output,
+                options=(str(fake_server),),
+                timeout=5.0,
+            )
+            try:
+                self.assertTrue(server.alive)
+                self.assertIsNone(server.exit_code)
+                assert server._proc is not None
+                server._proc.kill()
+                server._proc.wait(timeout=2.0)
+                self.assertFalse(server.alive)
+                self.assertIsNotNone(server.exit_code)
+            finally:
+                server._terminate()
 
 
 class NeoSTServerTests(unittest.TestCase):

@@ -14,14 +14,14 @@ bin_path = "squashfs-root/usr/bin"
 postinstall = 'cd "$MISE_TOOL_INSTALL_PATH" && "./squashfs-root/usr/bin/NeoST-$MISE_TOOL_VERSION-x86_64.AppImage" --appimage-extract > /dev/null'
 
 [tasks."test:unit"]
-description = "Run unit tests for the pure-stdlib core library (no emulator required)"
+description = "Run unit tests (no emulator required)"
 dir = "{{ config_root }}"
-run = "PYTHONPATH=src python3 -m unittest tests/test_common.py tests/test_host.py tests/test_image.py tests/test_screen.py"
+run = "PYTHONPATH=src python3 -m unittest tests/test_common.py tests/test_host.py tests/test_image.py tests/test_screen.py tests/test_config.py tests/test_keymap.py tests/test_sessions.py"
 
 [tasks."test:neost-server"]
-description = "Run real-process NeoST server protocol regression tests"
+description = "Run real-process NeoST server and session integration tests"
 dir = "{{ config_root }}"
-run = "PYTHONPATH=src python3 -m unittest tests/test_server.py"
+run = "PYTHONPATH=src python3 -m unittest tests/test_server.py tests/test_sessions_integration.py"
 
 [tasks.test]
 description = "Run the full test suite via uv/pytest"

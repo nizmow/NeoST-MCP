@@ -6,10 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
-from neost_mcp.core.image import DiskImage, MagiCImage
+from neost_mcp.core.image import DiskImage, MagiCImage, validate_guest_path
 
 
 class DiskImageTests(unittest.TestCase):
@@ -58,10 +59,88 @@ class DiskImageTests(unittest.TestCase):
                 mock.patch("neost_mcp.core.image.shutil.copy2", side_effect=OSError("disk full")),
             ):
                 with self.assertRaisesRegex(RuntimeError, "could not clone"):
-                    DiskImage.clone(source, destination)
+                    DiskImage.clone(source, destination, overwrite=True)
             self.assertEqual(destination.read_bytes(), b"keep-me")
             self.assertEqual(source.read_bytes(), b"source-data")
             self.assertEqual(list(root.glob(".neost-clone-*")), [])
+
+    def test_clone_does_not_overwrite_existing_or_raced_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_a = root / "source_a.img"
+            source_b = root / "source_b.img"
+            destination = root / "shared.img"
+            source_a.write_bytes(b"winner-data")
+            source_b.write_bytes(b"loser-data")
+
+            # Synchronize two concurrent clone() calls right before os.link().
+            barrier = threading.Barrier(2)
+            real_link = os.link
+
+            def synced_link(src, dst):
+                barrier.wait(timeout=5.0)
+                return real_link(src, dst)
+
+            outcomes: list[object] = []
+
+            def worker(src: Path):
+                try:
+                    img = DiskImage.clone(src, destination, overwrite=False)
+                    outcomes.append(("ok", src.name, img))
+                except FileExistsError as error:
+                    outcomes.append(("exists", src.name, error))
+
+            with mock.patch("neost_mcp.core.image.os.link", side_effect=synced_link):
+                t1 = threading.Thread(target=worker, args=(source_a,))
+                t2 = threading.Thread(target=worker, args=(source_b,))
+                t1.start()
+                t2.start()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+
+            kinds = sorted(item[0] for item in outcomes)
+            self.assertEqual(kinds, ["exists", "ok"])
+            winner_name = next(item[1] for item in outcomes if item[0] == "ok")
+            expected = b"winner-data" if winner_name == "source_a.img" else b"loser-data"
+            self.assertEqual(destination.read_bytes(), expected)
+            self.assertEqual(destination.stat().st_nlink, 1)
+
+    def test_guest_path_must_target_selected_image_namespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory) / "APP.PRG"
+            local.write_bytes(b"bin")
+            img = DiskImage(Path(directory) / "disk.img", 1024)
+            bad_paths = [
+                "a:/AUTO/APP.PRG",
+                "c:/FOO.TXT",
+                "/tmp/host.txt",
+                "APP.PRG",
+                "-i",
+                "::/bad\nname",
+                "",
+            ]
+            for bad in bad_paths:
+                with self.subTest(guest=bad):
+                    with self.assertRaises(ValueError):
+                        img.mkdir(bad)
+                    with self.assertRaises(ValueError):
+                        img.copy_in(local, bad)
+                    with self.assertRaises(ValueError):
+                        img.remove(bad)
+                    with self.assertRaises(ValueError):
+                        img.list_dir(bad)
+
+            # Mutating root directly via mkdir/remove/copy_out is rejected.
+            for root_path in ("::", "::/"):
+                with self.assertRaises(ValueError):
+                    img.mkdir(root_path)
+                with self.assertRaises(ValueError):
+                    img.remove(root_path)
+                with self.assertRaises(ValueError):
+                    img.copy_out(root_path, Path(directory) / "out.bin")
+
+            # Root listing and copying into root remain valid.
+            self.assertEqual(validate_guest_path("::/", allow_root=True), "::/")
 
     def test_require_paths_checks_each_requested_entry(self):
         success = SimpleNamespace(returncode=0, stdout="")

@@ -15,7 +15,8 @@ from neost_mcp.core.image import DiskImage
 class FakeServer:
     instances: list["FakeServer"] = []
 
-    def __init__(self, executable, rom, output, *, options=(), timeout=30.0, slots=64):
+    def __init__(self, executable, rom, output, *, options=(), timeout=30.0,
+                 slots=64, on_spawn=None):
         self.executable = executable
         self.rom = rom
         self.output = output
@@ -30,6 +31,12 @@ class FakeServer:
         self.frames = 0
         self.shots: list[Path] = []
         FakeServer.instances.append(self)
+        if on_spawn is not None:
+            on_spawn(self)
+
+    @property
+    def alive(self) -> bool:
+        return not self.closed
 
     def run_frames(self, frames, timeout=None):
         self.frames += frames
@@ -131,15 +138,24 @@ class HostTests(unittest.TestCase):
             ["--from-cfg", str(self.root / "neost.cfg")],
             ["--usb1", f"disk:{self.root / 'master.img'}"],
             [f"--usb2=disk:{self.root / 'master.img'}"],
+            ["--disk", str(self.root / "game.st")],
+            [f"--disk={self.root / 'game.st'}"],
+            ["--diskb", str(self.root / "diskb.st")],
+            ["--disk-at", "100", str(self.root / "swap.st")],
         ]
         for bad_opts in bad_option_lists:
             with self.subTest(options=bad_opts):
                 with self.assertRaises(ValueError):
                     self.host(options=bad_opts)
 
-        # Read-only USB disk option remains permitted.
-        host = self.host(options=["--usb1", f"disk-ro:{self.root / 'master.img'}"])
-        self.assertIn("--usb1", host.base_options)
+        # Read-only USB disk and read-only floppy options remain permitted.
+        host = self.host(options=[
+            "--usb1", f"disk-ro:{self.root / 'master.img'}",
+            "--disk", str(self.root / "game.st"),
+            "--diskb", str(self.root / "diskb.st"),
+            "--disk-ro",
+        ])
+        self.assertIn("--disk-ro", host.base_options)
 
     def test_mutated_options_or_image_before_start_are_rejected(self):
         host = self.host()

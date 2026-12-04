@@ -17,7 +17,7 @@ from .common import (
     sha256,
 )
 from .host import NeoSTHost
-from .image import DiskImage, MagiCImage
+from .image import DiskImage, MagiCImage, validate_guest_path
 from .screen import (
     Box,
     bbox_inside,
@@ -56,4 +56,5 @@ __all__ = [
     "run",
     "run_logged",
     "sha256",
+    "validate_guest_path",
 ]

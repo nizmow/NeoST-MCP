@@ -7,7 +7,7 @@ belong to callers.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .image import DiskImage
@@ -22,12 +22,14 @@ _DISALLOWED_DISK_FLAGS = frozenset({
     "--sd2",
     "--from-cfg",
 })
+_FLOPPY_FLAGS = frozenset({"--disk", "--diskb", "--disk-at"})
 _USB_FLAGS = frozenset({"--usb1", "--usb2"})
 
 
 def _validate_options(options: Sequence[str]) -> list[str]:
     """Reject raw CLI flags that would bypass session-owned disk cloning."""
     validated = [str(opt) for opt in options]
+    has_disk_ro = "--disk-ro" in validated
     index = 0
     while index < len(validated):
         token = validated[index]
@@ -36,6 +38,11 @@ def _validate_options(options: Sequence[str]) -> list[str]:
             raise ValueError(
                 f"raw option {flag!r} is disallowed in NeoSTHost; "
                 "use prepare_image() or pass a session-owned cloned DiskImage"
+            )
+        if flag in _FLOPPY_FLAGS and not has_disk_ro:
+            raise ValueError(
+                f"raw floppy option {flag!r} requires '--disk-ro' to avoid "
+                "mutating source floppy images in place"
             )
         if flag in _USB_FLAGS:
             spec = eq_value if has_eq else (
@@ -112,6 +119,11 @@ class NeoSTHost:
         return self._server
 
     @property
+    def running(self) -> bool:
+        """Whether the underlying NeoSTServer process is started and alive."""
+        return self._server is not None and self._server.alive
+
+    @property
     def mouse_position(self) -> tuple[int, int] | None:
         """Current tracked mouse coordinates, or None if uncalibrated."""
         return self._mouse
@@ -140,7 +152,8 @@ class NeoSTHost:
         self.image = image
         return image
 
-    def start(self, *, auto: str | None = None) -> NeoSTServer:
+    def start(self, *, auto: str | None = None,
+              on_spawn: Callable[[NeoSTServer], None] | None = None) -> NeoSTServer:
         """Start the NeoST server; safe to call once per host."""
         if self._server is not None:
             return self._server
@@ -155,9 +168,14 @@ class NeoSTHost:
         selected_auto = auto if auto is not None else self.auto
         if selected_auto is not None:
             options += ["--auto", selected_auto]
-        self._server = NeoSTServer(self.headless, self.rom, server_dir,
-                                   options=options, timeout=self.timeout,
-                                   slots=self.slots)
+        kwargs: dict[str, object] = {
+            "options": options,
+            "timeout": self.timeout,
+            "slots": self.slots,
+        }
+        if on_spawn is not None:
+            kwargs["on_spawn"] = on_spawn
+        self._server = NeoSTServer(self.headless, self.rom, server_dir, **kwargs)
         return self._server
 
     def boot(self, frames: int) -> Observation:
