@@ -27,6 +27,7 @@ from .screen import (
     ppm_to_png,
     ppm_to_png_bytes,
     read_ppm,
+    read_ppm_dimensions,
 )
 from .server import (
     NeoSTError,
@@ -34,6 +35,7 @@ from .server import (
     NeoSTTransportError,
     Observation,
     WaitTimeoutError,
+    normalize_mouse_button,
 )
 
 __all__ = [
@@ -58,9 +60,11 @@ __all__ = [
     "discover_roms",
     "encode_png",
     "mtools_available",
+    "normalize_mouse_button",
     "ppm_to_png",
     "ppm_to_png_bytes",
     "read_ppm",
+    "read_ppm_dimensions",
     "require",
     "resolve_rom",
     "run",

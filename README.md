@@ -105,7 +105,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 
 ---
 
-## MCP Tool Reference (35 Tools)
+## MCP Tool Reference (36 Tools)
 
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
@@ -130,10 +130,11 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 ### 3. Input
 | Tool | Description |
 |---|---|
-| `calibrate_mouse` | Sweep IKBD mouse to bottom-left origin to enable tracked absolute coordinates |
-| `mouse_move` | Move to calibrated absolute `(x, y)` coordinates (bounds-checked) |
+| `calibrate_mouse` | Sweep IKBD mouse to bottom-left origin (auto-detects live screen size when both `width` and `height` are omitted; single dimension defaults the other to `640` / `400`) |
+| `mouse_move` | Move to absolute `(x, y)` coordinates (bounds-checked; lazy auto-calibration when `auto_calibrate=True`) |
 | `mouse_move_rel` | Move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
-| `mouse_click` | Optional move to `(x, y)` + press/hold/release click (`button`: 1=left, 2=right, 3=both) |
+| `mouse_click` | Optional move to `(x, y)` + click (`button`: `1`/`"left"`, `2`/`"right"`, `3`/`"both"`; `clicks=2` + `gap_frames` for double-click; lazy `auto_calibrate`) |
+| `mouse_drag` | Move to `(x1, y1)`, hold `button` (`1`/`"left"`, `2`/`"right"`, `3`/`"both"`), drag smoothly to `(x2, y2)`, and release (lazy `auto_calibrate`) |
 | `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.; `layout` defaults to the session's `keyboard_layout`) |
 | `key_chord` | Hold a sequence of raw Atari ST scancodes (`1..127`) together, then release in reverse |
 | `type_text` | Type literal text mapped to ST scancodes (`layout` defaults to the session's `keyboard_layout`: explicit `session_start` > profile > TOS ROM `os_conf` > `us`; override with `us`, `uk`, `de`) |
@@ -178,7 +179,7 @@ NeoST-MCP keeps a strict two-layer separation so CI and regression scripts can i
 
 ```text
 MCP Client (Antigravity / Claude / Cursor / etc.)
-  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 35 tools)
+  └─ neost_mcp/server.py      Thin stdio MCP server (MCP SDK v2, 36 tools)
        ├─ neost_mcp/sessions.py  Multi-session manager, per-session locks, idle reaper, disk guard
        ├─ neost_mcp/keymap.py    Atari ST IKBD scancode tables (us, uk, de) + named keys/chords
        ├─ neost_mcp/config.py    Zero-config defaults + TOML config + env overrides + profiles

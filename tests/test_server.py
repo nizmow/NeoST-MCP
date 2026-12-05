@@ -16,6 +16,7 @@ from neost_mcp.core.server import (
     NeoSTTransportError,
     Observation,
     WaitTimeoutError,
+    normalize_mouse_button,
 )
 
 
@@ -229,6 +230,101 @@ class ObservationUnitTests(unittest.TestCase):
             self.assertTrue(server.closed)
             self.assertIsNotNone(proc.poll())
 
+    def test_normalize_mouse_button(self):
+        self.assertEqual(normalize_mouse_button(1), 1)
+        self.assertEqual(normalize_mouse_button(2), 2)
+        self.assertEqual(normalize_mouse_button(3), 3)
+        self.assertEqual(normalize_mouse_button("left"), 1)
+        self.assertEqual(normalize_mouse_button(" RIGHT "), 2)
+        self.assertEqual(normalize_mouse_button("Both"), 3)
+        for bad in (0, 4, -1, True, False, "", "middle", None):
+            with self.subTest(button=bad):
+                with self.assertRaises(ValueError):
+                    normalize_mouse_button(bad)  # type: ignore[arg-type]
+
+    def test_click_and_drag_protocol_sequences_and_release_on_error(self):
+        class RecordingServer(NeoSTServer):
+            def __init__(self, fail_on_run: int | None = None):
+                self.events: list[tuple[str, object]] = []
+                self.frame = 0
+                self.fail_on_run = fail_on_run
+                self.run_calls = 0
+
+            def mouse(self, dx: int, dy: int, button: int) -> None:
+                self.events.append(("mouse", (dx, dy, button)))
+
+            def run_frames(self, frames: int, timeout: float | None = None) -> Observation:
+                self.run_calls += 1
+                self.events.append(("run", frames))
+                if self.fail_on_run is not None and self.run_calls == self.fail_on_run:
+                    raise NeoSTTransportError("boom")
+                self.frame += frames
+                return Observation(frame=self.frame, screen="a" * 16)
+
+        # Multi-click (double-click) with string alias
+        s1 = RecordingServer()
+        obs = s1.click("left", frames=1, clicks=2, gap_frames=3)
+        self.assertEqual(obs.frame, 7)
+        self.assertEqual(
+            s1.events,
+            [
+                ("mouse", (0, 0, 1)),
+                ("run", 1),
+                ("mouse", (0, 0, 0)),
+                ("run", 1),
+                ("run", 3),
+                ("mouse", (0, 0, 1)),
+                ("run", 1),
+                ("mouse", (0, 0, 0)),
+                ("run", 1),
+            ],
+        )
+
+        # Click releases button if run_frames fails while held
+        s2 = RecordingServer(fail_on_run=1)
+        with self.assertRaises(NeoSTTransportError):
+            s2.click("right", frames=1)
+        self.assertEqual(s2.events[-1], ("mouse", (0, 0, 0)))
+
+        # Drag holds button across steps, then releases
+        s3 = RecordingServer()
+        obs3 = s3.drag(16, -8, button="right", step=8, frames=1, hold_frames=2)
+        self.assertEqual(obs3.frame, 6)
+        self.assertEqual(
+            s3.events,
+            [
+                ("mouse", (0, 0, 2)),
+                ("run", 2),
+                ("mouse", (8, -8, 2)),
+                ("run", 1),
+                ("mouse", (8, 0, 2)),
+                ("run", 1),
+                ("mouse", (0, 0, 0)),
+                ("run", 2),
+            ],
+        )
+
+        # Drag releases button if move fails mid-drag
+        s4 = RecordingServer(fail_on_run=2)
+        with self.assertRaises(NeoSTTransportError):
+            s4.drag(16, 0, button="both", step=8, frames=1, hold_frames=1)
+        self.assertEqual(s4.events[-1], ("mouse", (0, 0, 0)))
+
+        # Validation fails before emitting any mouse event
+        s5 = RecordingServer()
+        for bad_call in (
+            lambda: s5.click("left", clicks=0),
+            lambda: s5.click("left", gap_frames=-1),
+            lambda: s5.click("left", frames=0),
+            lambda: s5.drag(8, 0, button="invalid"),
+            lambda: s5.drag(8, 0, step=0),
+            lambda: s5.drag(8, 0, hold_frames=0),
+            lambda: s5.drag(8, 0, frames=-1),
+        ):
+            with self.assertRaises(ValueError):
+                bad_call()
+        self.assertEqual(s5.events, [])
+
 
 class NeoSTServerTests(unittest.TestCase):
     @classmethod
@@ -291,10 +387,16 @@ class NeoSTServerTests(unittest.TestCase):
         server.move(16, -8, step=8, frames=1)
         clicked = server.click(1, frames=1)
         self.assertEqual(clicked.frame, 4)
+        double_clicked = server.click("left", frames=1, clicks=2, gap_frames=3)
+        self.assertEqual(double_clicked.frame, 11)
+        dragged = server.drag(16, -8, button="right", step=8, frames=1, hold_frames=1)
+        self.assertEqual(dragged.frame, 15)
         with self.assertRaises(ValueError):
             server.move(8, 0, step=0)
         with self.assertRaises(ValueError):
             server.click(0)
+        with self.assertRaises(ValueError):
+            server.click("middle")
 
     def test_save_load_and_import_export_roundtrip(self):
         server = self.start()

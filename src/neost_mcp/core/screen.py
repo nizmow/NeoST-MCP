@@ -11,22 +11,23 @@ Box = tuple[int, int, int, int]
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def read_ppm(path: Path | str) -> tuple[int, int, bytes]:
-    """Read a binary P6 PPM and return width, height, and RGB bytes."""
-    ppm_path = Path(path)
-    data = ppm_path.read_bytes()
+def _parse_ppm_header(data: bytes, ppm_path: Path) -> tuple[int, int, int]:
+    """Parse a binary P6 PPM header and return ``(width, height, pixel_offset)``."""
     position = 0
+    length = len(data)
 
     def token() -> bytes:
         nonlocal position
-        while position < len(data) and data[position] in b" \t\r\n":
-            position += 1
-        if position < len(data) and data[position] == ord("#"):
-            while position < len(data) and data[position] not in b"\r\n":
+        while True:
+            while position < length and data[position] in b" \t\r\n":
                 position += 1
-            return token()
+            if position < length and data[position] == ord("#"):
+                while position < length and data[position] not in b"\r\n":
+                    position += 1
+                continue
+            break
         start = position
-        while position < len(data) and data[position] not in b" \t\r\n#":
+        while position < length and data[position] not in b" \t\r\n#":
             position += 1
         return data[start:position]
 
@@ -44,11 +45,37 @@ def read_ppm(path: Path | str) -> tuple[int, int, bytes]:
     # P6 specifies a single whitespace separator between maxval and raw pixels.
     if data[position:position + 2] == b"\r\n":
         position += 2
-    elif position < len(data) and data[position] in b" \t\r\n":
+    elif position < length and data[position] in b" \t\r\n":
         position += 1
     else:
         raise RuntimeError(f"unsupported NeoST screenshot format: {ppm_path}")
 
+    return width, height, position
+
+
+def read_ppm_dimensions(path: Path | str) -> tuple[int, int]:
+    """Read only the header of a binary P6 PPM and return ``(width, height)``."""
+    ppm_path = Path(path)
+    buf = bytearray()
+    with ppm_path.open("rb") as handle:
+        chunk_size = 512
+        while True:
+            chunk = handle.read(chunk_size)
+            buf.extend(chunk)
+            try:
+                width, height, _ = _parse_ppm_header(bytes(buf), ppm_path)
+                return width, height
+            except RuntimeError:
+                if not chunk or len(buf) >= 65536:
+                    raise
+                chunk_size = 4096
+
+
+def read_ppm(path: Path | str) -> tuple[int, int, bytes]:
+    """Read a binary P6 PPM and return width, height, and RGB bytes."""
+    ppm_path = Path(path)
+    data = ppm_path.read_bytes()
+    width, height, position = _parse_ppm_header(data, ppm_path)
     pixels = data[position:]
     if len(pixels) != width * height * 3:
         raise RuntimeError(f"truncated NeoST screenshot: {ppm_path}")
