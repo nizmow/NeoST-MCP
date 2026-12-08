@@ -691,6 +691,33 @@ class SessionManagerTests(unittest.TestCase):
                 )
             with self.assertRaises(FileNotFoundError):
                 manager.start_session(profile="emutos-st", floppy_a=self.root / "missing.st")
+
+            # 4. Long valid floppy filename (~248 bytes) succeeds without hitting NAME_MAX.
+            long_src = self.root / (("f" * 245) + ".st")
+            long_src.write_bytes(b"long-bytes")
+            started_long = manager.start_session(profile="emutos-st", floppy_a=long_src)
+            long_clone = Path(str(started_long["floppy_a"]))
+            self.assertLessEqual(len(long_clone.name.encode("utf-8")), 255)
+            self.assertEqual(long_clone.suffix, ".st")
+            self.assertEqual(long_clone.read_bytes(), b"long-bytes")
+            manager.close_session(str(started_long["session_id"]))
+
+            # 5. Raw read-only --disk / --diskb mounts are reported instead of appearing empty.
+            started_ro = manager.start_session(
+                profile="emutos-st",
+                extra_options=["--disk", str(src_a), "--diskb", str(src_b), "--disk-ro"],
+            )
+            self.assertEqual(started_ro["floppy_a"], str(src_a.resolve()))
+            self.assertEqual(started_ro["floppy_b"], str(src_b.resolve()))
+            manager.close_session(str(started_ro["session_id"]))
+
+            # Trailing --no-disk clears a preceding raw --disk mount.
+            started_ro_cleared = manager.start_session(
+                profile="emutos-st",
+                extra_options=["--disk", str(src_a), "--no-disk", "--disk-ro"],
+            )
+            self.assertIsNone(started_ro_cleared["floppy_a"])
+            manager.close_session(str(started_ro_cleared["session_id"]))
         finally:
             manager.shutdown()
 

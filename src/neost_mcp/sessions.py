@@ -26,7 +26,12 @@ from .core.common import (
     resolve_rom,
     run,
 )
-from .core.host import NeoSTHost, _validate_options
+from .core.host import (
+    NeoSTHost,
+    _bounded_floppy_clone_name,
+    _extract_raw_floppy_paths,
+    _validate_options,
+)
 from .core.image import DiskImage
 from .core.server import (
     NeoSTError,
@@ -536,22 +541,29 @@ class SessionManager:
                 starting_disk = cloned_image.path.resolve()
 
             floppy_counter = 0
-            mounted_floppy_a: Path | None = None
-            mounted_floppy_b: Path | None = None
+            raw_floppy_a, raw_floppy_b = _extract_raw_floppy_paths(options)
+            mounted_floppy_a: Path | None = raw_floppy_a
+            mounted_floppy_b: Path | None = raw_floppy_b
             if floppy_a_source is not None:
                 floppy_counter += 1
+                clone_name_a = _bounded_floppy_clone_name(
+                    "A", floppy_counter, floppy_a_source.name
+                )
                 cloned_a = host.prepare_floppy(
                     "A",
                     floppy_a_source,
-                    destination_name=f"floppies/driveA-{floppy_counter:04d}-{floppy_a_source.name}",
+                    destination_name=f"floppies/{clone_name_a}",
                 )
                 mounted_floppy_a = cloned_a.path
             if floppy_b_source is not None:
                 floppy_counter += 1
+                clone_name_b = _bounded_floppy_clone_name(
+                    "B", floppy_counter, floppy_b_source.name
+                )
                 cloned_b = host.prepare_floppy(
                     "B",
                     floppy_b_source,
-                    destination_name=f"floppies/driveB-{floppy_counter:04d}-{floppy_b_source.name}",
+                    destination_name=f"floppies/{clone_name_b}",
                 )
                 mounted_floppy_b = cloned_b.path
 

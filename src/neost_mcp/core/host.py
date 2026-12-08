@@ -44,6 +44,59 @@ _FLOPPY_FLAGS = frozenset({"--disk", "--diskb", "--disk-at"})
 _USB_FLAGS = frozenset({"--usb1", "--usb2"})
 
 
+def _bounded_floppy_clone_name(
+    drive: str,
+    counter: int,
+    source_name: str,
+    *,
+    max_bytes: int = 255,
+) -> str:
+    """Build a unique floppy clone basename within POSIX's 255-byte filename limit."""
+    prefix = f"drive{drive}-{counter:04d}-"
+    parsed = Path(source_name)
+    suffix = parsed.suffix
+    stem = parsed.stem
+    suffix_bytes = suffix.encode("utf-8")
+    if len(suffix_bytes) > 32:
+        suffix = ""
+        suffix_bytes = b""
+    prefix_bytes = prefix.encode("utf-8")
+    budget = max_bytes - len(prefix_bytes) - len(suffix_bytes)
+    stem_bytes = stem.encode("utf-8")
+    if len(stem_bytes) <= budget:
+        return f"{prefix}{stem}{suffix}"
+    trimmed = stem_bytes[:max(1, budget)].decode("utf-8", errors="ignore")
+    if not trimmed:
+        trimmed = "disk"
+    return f"{prefix}{trimmed}{suffix}"
+
+
+def _extract_raw_floppy_paths(options: Sequence[str]) -> tuple[Path | None, Path | None]:
+    """Return resolved ``(floppy_a, floppy_b)`` paths from validated raw ``--disk``/``--diskb`` flags."""
+    floppy_a: Path | None = None
+    floppy_b: Path | None = None
+    index = 0
+    while index < len(options):
+        token = options[index]
+        flag, has_eq, eq_value = token.partition("=")
+        if flag == "--no-disk":
+            floppy_a = None
+        elif flag in ("--disk", "--diskb"):
+            value = eq_value if has_eq else (
+                options[index + 1] if index + 1 < len(options) else ""
+            )
+            if value:
+                resolved = Path(value).expanduser().resolve()
+                if flag == "--disk":
+                    floppy_a = resolved
+                else:
+                    floppy_b = resolved
+            if not has_eq:
+                index += 1
+        index += 1
+    return floppy_a, floppy_b
+
+
 def _validate_options(options: Sequence[str]) -> list[str]:
     """Reject raw CLI flags that would bypass session-owned disk cloning."""
     validated = [str(opt) for opt in options]
@@ -231,7 +284,10 @@ class NeoSTHost:
             raise FileNotFoundError(f"floppy image not found: {source_path}")
         if destination_name is None:
             self._floppy_counter += 1
-            rel_dest = f"floppies/drive{normalized_drive}-{self._floppy_counter:04d}-{source_path.name}"
+            clone_name = _bounded_floppy_clone_name(
+                normalized_drive, self._floppy_counter, source_path.name
+            )
+            rel_dest = f"floppies/{clone_name}"
         else:
             rel_dest = destination_name
         output_root = self.output.resolve()

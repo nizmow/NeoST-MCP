@@ -310,6 +310,19 @@ class HostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cloned DiskImage"):
             self.host(floppy_a=DiskImage(uncloned_file, 0))
 
+        # Long valid source filenames (~248 bytes) stay within 255-byte NAME_MAX and keep extension.
+        long_src = self.root / (("x" * 245) + ".st")
+        long_src.write_bytes(b"long-floppy")
+        host3 = NeoSTHost(
+            self.root / "neost-headless",
+            self.root / "tos.img",
+            self.root / "artifacts3",
+        )
+        fl = host3.prepare_floppy("A", long_src)
+        self.assertLessEqual(len(fl.path.name.encode("utf-8")), 255)
+        self.assertEqual(fl.path.suffix, ".st")
+        self.assertEqual(fl.path.read_bytes(), b"long-floppy")
+
     def test_move_to_requires_calibration_when_auto_calibrate_disabled(self):
         host = self.host()
         host.start()

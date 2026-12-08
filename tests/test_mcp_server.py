@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -766,11 +767,76 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         )
                         self.assertFalse(cp.is_error)
 
-                    # Floppy boot-time mount (floppy_a + floppy_b) and runtime eject/re-insert.
+                    # Floppy boot-time mount (floppy_a + floppy_b) verified from inside guest EmuTOS
+                    # via a tiny 68000 XBIOS Floprd probe program, plus runtime eject/re-insert.
+                    def _build_marked_floppy(marker: bytes) -> bytes:
+                        assert len(marker) == 8
+                        sec0 = bytearray(512)
+                        sec0[0:3] = b"\xEB\x3C\x90"
+                        sec0[3:11] = marker
+                        struct.pack_into("<H", sec0, 0x0B, 512)
+                        sec0[0x0D] = 2
+                        struct.pack_into("<H", sec0, 0x0E, 1)
+                        sec0[0x10] = 2
+                        struct.pack_into("<H", sec0, 0x11, 112)
+                        struct.pack_into("<H", sec0, 0x13, 1440)
+                        sec0[0x15] = 0xF9
+                        struct.pack_into("<H", sec0, 0x16, 3)
+                        struct.pack_into("<H", sec0, 0x18, 9)
+                        struct.pack_into("<H", sec0, 0x1A, 2)
+                        return bytes(sec0) + b"\x00" * (1440 * 512 - 512)
+
+                    def _build_floppy_probe_prg() -> bytes:
+                        # 68000 program: calls XBIOS Floprd(sect=1, track=0, side=0, count=1)
+                        # on dev 0 -> $100000 (status -> $100404) and dev 1 -> $100200
+                        # (status -> $100408), writes $DEADBEEF to $100400, then Pterm0.
+                        code = bytearray()
+                        for addr in (0x100400, 0x100000, 0x100004, 0x100008, 0x100200, 0x100204, 0x100208):
+                            code += b"\x42\xb9" + struct.pack(">I", addr)  # clr.l addr.l
+                        # Drive A (dev 0) -> $100000, status -> $100404
+                        code += (
+                            b"\x3f\x3c\x00\x01"  # move.w #1,-(sp)  count
+                            b"\x42\x67"          # clr.w  -(sp)     side=0
+                            b"\x42\x67"          # clr.w  -(sp)     track=0
+                            b"\x3f\x3c\x00\x01"  # move.w #1,-(sp)  sect=1
+                            b"\x42\x67"          # clr.w  -(sp)     dev=0 (A:)
+                            b"\x42\xa7"          # clr.l  -(sp)     filler=0
+                            b"\x48\x79\x00\x10\x00\x00"  # pea $100000
+                            b"\x3f\x3c\x00\x08"  # move.w #8,-(sp)  Floprd
+                            b"\x4e\x4e"          # trap   #14
+                            b"\x4f\xef\x00\x14"  # lea    20(sp),sp
+                            b"\x23\xc0\x00\x10\x04\x04"  # move.l d0,$100404
+                        )
+                        # Drive B (dev 1) -> $100200, status -> $100408
+                        code += (
+                            b"\x3f\x3c\x00\x01"  # move.w #1,-(sp)  count
+                            b"\x42\x67"          # clr.w  -(sp)     side=0
+                            b"\x42\x67"          # clr.w  -(sp)     track=0
+                            b"\x3f\x3c\x00\x01"  # move.w #1,-(sp)  sect=1
+                            b"\x3f\x3c\x00\x01"  # move.w #1,-(sp)  dev=1 (B:)
+                            b"\x42\xa7"          # clr.l  -(sp)     filler=0
+                            b"\x48\x79\x00\x10\x02\x00"  # pea $100200
+                            b"\x3f\x3c\x00\x08"  # move.w #8,-(sp)  Floprd
+                            b"\x4e\x4e"          # trap   #14
+                            b"\x4f\xef\x00\x14"  # lea    20(sp),sp
+                            b"\x23\xc0\x00\x10\x04\x08"  # move.l d0,$100408
+                        )
+                        code += (
+                            b"\x23\xfc\xde\xad\xbe\xef\x00\x10\x04\x00"  # move.l #$DEADBEEF,$100400
+                            b"\x42\x67"          # clr.w -(sp)      Pterm0
+                            b"\x4e\x41"          # trap  #1
+                        )
+                        header = struct.pack(">HIIIIIIH", 0x601A, len(code), 0, 0, 0, 0, 0, 0xFFFF)
+                        return header + bytes(code)
+
+                    gem_dir = self.root / "floppy-gemdrive"
+                    gem_dir.mkdir()
+                    (gem_dir / "FLOPCHK.PRG").write_bytes(_build_floppy_probe_prg())
+
                     floppy_a = self.root / "boot_a.st"
                     floppy_b = self.root / "data_b.st"
-                    floppy_a.write_bytes(b"\x00" * (80 * 9 * 2 * 512))
-                    floppy_b.write_bytes(b"\x00" * (80 * 9 * 2 * 512))
+                    floppy_a.write_bytes(_build_marked_floppy(b"FLOPPY_A"))
+                    floppy_b.write_bytes(_build_marked_floppy(b"FLOPPY_B"))
 
                     # Reject conflicting floppy_a + no_disk=True.
                     bad_floppy_start = await client.call_tool(
@@ -789,6 +855,9 @@ class MCPServerIntegrationTests(unittest.TestCase):
                             "profile": "emutos-st",
                             "floppy_a": str(floppy_a),
                             "floppy_b": str(floppy_b),
+                            "gemdos_dir": str(gem_dir),
+                            "auto": r"C:\FLOPCHK.PRG",
+                            "extra_options": ["--fastfdc"],
                             "timeout": 30.0,
                         },
                     )
@@ -802,6 +871,42 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     self.assertNotEqual(boot_b.resolve(), floppy_b.resolve())
                     self.assertTrue(boot_a.resolve().is_relative_to(session_dir))
                     self.assertTrue(boot_b.resolve().is_relative_to(session_dir))
+
+                    # Boot and verify guest read FLOPPY_A from drive A and FLOPPY_B from drive B.
+                    await client.call_tool(
+                        "probe_add",
+                        {"session_id": sid, "name": "done", "address": 0x100400, "length": 4},
+                    )
+                    done_val = None
+                    for _ in range(12):
+                        step_obs = (
+                            await client.call_tool("run_frames", {"session_id": sid, "count": 40})
+                        ).structured_content
+                        assert step_obs is not None
+                        done_val = step_obs.get("probes", {}).get("done")
+                        if done_val == "0xDEADBEEF":
+                            break
+                    self.assertEqual(done_val, "0xDEADBEEF")
+                    status_ab = (
+                        await client.call_tool(
+                            "peek", {"session_id": sid, "address": 0x100404, "length": 8}
+                        )
+                    ).structured_content
+                    assert status_ab is not None
+                    self.assertEqual(status_ab["hex"], "0000000000000000")
+                    peek_a = (
+                        await client.call_tool(
+                            "peek", {"session_id": sid, "address": 0x100003, "length": 8}
+                        )
+                    ).structured_content
+                    peek_b = (
+                        await client.call_tool(
+                            "peek", {"session_id": sid, "address": 0x100203, "length": 8}
+                        )
+                    ).structured_content
+                    assert peek_a is not None and peek_b is not None
+                    self.assertEqual(peek_a["ascii"], "FLOPPY_A")
+                    self.assertEqual(peek_b["ascii"], "FLOPPY_B")
 
                     # Eject drive A, confirm session_list clears floppy_a, then re-insert same source
                     # without colliding with the initial boot-time clone filename.
@@ -839,23 +944,58 @@ class MCPServerIntegrationTests(unittest.TestCase):
 
                     await client.call_tool("session_close", {"session_id": sid})
 
-                    # Boot with floppy_b only (keeping drive A empty via --no-disk).
+                    # Boot with floppy_b only (keeping drive A empty via --no-disk):
+                    # guest must fail reading drive A and read FLOPPY_B from drive B.
                     start_b = await client.call_tool(
                         "session_start",
                         {
                             "profile": "emutos-st",
                             "floppy_b": str(floppy_b),
+                            "gemdos_dir": str(gem_dir),
+                            "auto": r"C:\FLOPCHK.PRG",
+                            "extra_options": ["--fastfdc"],
                             "timeout": 30.0,
                         },
                     )
                     self.assertFalse(start_b.is_error)
                     assert start_b.structured_content is not None
+                    sid_b = start_b.structured_content["session_id"]
                     self.assertIsNone(start_b.structured_content["floppy_a"])
                     self.assertIsNotNone(start_b.structured_content["floppy_b"])
+
                     await client.call_tool(
-                        "session_close",
-                        {"session_id": start_b.structured_content["session_id"]},
+                        "probe_add",
+                        {"session_id": sid_b, "name": "done", "address": 0x100400, "length": 4},
                     )
+                    done_b = None
+                    for _ in range(30):
+                        step_obs = (
+                            await client.call_tool("run_frames", {"session_id": sid_b, "count": 50})
+                        ).structured_content
+                        assert step_obs is not None
+                        done_b = step_obs.get("probes", {}).get("done")
+                        if done_b == "0xDEADBEEF":
+                            break
+                    self.assertEqual(done_b, "0xDEADBEEF")
+                    status_b_only = (
+                        await client.call_tool(
+                            "peek", {"session_id": sid_b, "address": 0x100404, "length": 8}
+                        )
+                    ).structured_content
+                    assert status_b_only is not None
+                    status_a_rc, status_b_rc = struct.unpack(
+                        ">ii", bytes.fromhex(status_b_only["hex"])
+                    )
+                    self.assertNotEqual(status_a_rc, 0)  # Drive A is empty (--no-disk)
+                    self.assertEqual(status_b_rc, 0)     # Drive B read succeeded
+                    peek_b_only = (
+                        await client.call_tool(
+                            "peek", {"session_id": sid_b, "address": 0x100203, "length": 8}
+                        )
+                    ).structured_content
+                    assert peek_b_only is not None
+                    self.assertEqual(peek_b_only["ascii"], "FLOPPY_B")
+                    await client.call_tool("session_close", {"session_id": sid_b})
             finally:
                 manager.shutdown()
 

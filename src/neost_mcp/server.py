@@ -32,6 +32,7 @@ except ModuleNotFoundError as _error:
 
 from . import __version__
 from .config import Config, load_config
+from .core.host import _bounded_floppy_clone_name
 from .core.image import DiskImage
 from .core.screen import (
     Box,
@@ -1333,7 +1334,10 @@ def create_server(
             floppies_dir = record.artifact_dir / "floppies"
             floppies_dir.mkdir(parents=True, exist_ok=True)
             record.floppy_counter += 1
-            dest = floppies_dir / f"drive{normalized_drive}-{record.floppy_counter:04d}-{source.name}"
+            clone_name = _bounded_floppy_clone_name(
+                normalized_drive, record.floppy_counter, source.name
+            )
+            dest = floppies_dir / clone_name
             cloned = DiskImage.clone(source, dest, partition_offset=0, overwrite=False)
             try:
                 record.host.server.insert(normalized_drive, cloned.path)
