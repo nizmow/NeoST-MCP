@@ -140,6 +140,44 @@ class NeoSTCommonTests(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+            # 6. Direct probing works without enumerating directories (e.g. 0111 search-only dirs)
+            #    and preserves expanduser() on app_root and rom_dir.
+            with mock.patch.object(Path, "iterdir", side_effect=PermissionError("no list")):
+                self.assertEqual(
+                    resolve_rom(None, None, rom_dir=rom_dir),
+                    rom_dir_default.resolve(),
+                )
+                self.assertEqual(
+                    resolve_rom(None, app_root, rom_dir=other_dir),
+                    bundled.resolve(),
+                )
+                self.assertEqual(
+                    resolve_rom("etos192us.img", app_root, rom_dir=other_dir),
+                    bundled.resolve(),
+                )
+
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                exec_only = root / "exec-only"
+                exec_only.mkdir()
+                exec_rom = exec_only / "etos192us.img"
+                exec_rom.write_bytes(b"exec-only-rom")
+                exec_only.chmod(0o111)
+                try:
+                    self.assertEqual(
+                        resolve_rom(None, None, rom_dir=exec_only),
+                        exec_rom.resolve(),
+                    )
+                    self.assertEqual(discover_roms(rom_dir=exec_only), {})
+                finally:
+                    exec_only.chmod(0o755)
+
+            with mock.patch.dict(os.environ, {"HOME": str(root)}, clear=False):
+                self.assertEqual(resolve_rom(None, Path("~/app")), bundled.resolve())
+                self.assertEqual(
+                    resolve_rom(None, None, rom_dir=Path("~/roms")),
+                    rom_dir_default.resolve(),
+                )
+
     def test_acquire_headless_respects_env_and_detects_app_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

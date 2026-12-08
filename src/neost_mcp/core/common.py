@@ -144,6 +144,22 @@ def acquire_headless(explicit: Path | None = None,
     return headless, root
 
 
+def _rom_search_dirs(app_root: Path | None = None,
+                     rom_dir: Path | None = None) -> list[Path]:
+    """Return configured ROM directories in precedence order (highest first)."""
+    dirs: list[Path] = []
+    configured_dir = rom_dir
+    if configured_dir is None:
+        env_rom_dir = os.environ.get("NEOST_ROM_DIR")
+        if env_rom_dir:
+            configured_dir = Path(env_rom_dir)
+    if configured_dir is not None:
+        dirs.append(Path(configured_dir).expanduser())
+    if app_root is not None:
+        dirs.append(Path(app_root).expanduser() / "usr" / "roms")
+    return dirs
+
+
 def discover_roms(app_root: Path | None = None,
                   rom_dir: Path | None = None) -> dict[str, Path]:
     """Discover ROM images from bundled AppImage ROMs and an optional ROM directory.
@@ -152,21 +168,14 @@ def discover_roms(app_root: Path | None = None,
     same filename.
     """
     found: dict[str, Path] = {}
-    search_dirs: list[Path] = []
-    if app_root is not None:
-        search_dirs.append(Path(app_root) / "usr" / "roms")
-    configured_dir = rom_dir
-    if configured_dir is None:
-        env_rom_dir = os.environ.get("NEOST_ROM_DIR")
-        if env_rom_dir:
-            configured_dir = Path(env_rom_dir)
-    if configured_dir is not None:
-        search_dirs.append(Path(configured_dir).expanduser())
-
-    for directory in search_dirs:
+    for directory in reversed(_rom_search_dirs(app_root=app_root, rom_dir=rom_dir)):
         if not directory.is_dir():
             continue
-        for entry in sorted(directory.iterdir()):
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
             if entry.is_file() and entry.suffix.lower() in (".img", ".rom"):
                 found[entry.name] = entry.resolve()
     return found
@@ -180,25 +189,28 @@ def resolve_rom(explicit: Path | str | None = None,
 
     If ``explicit`` is provided:
     - An existing file path is returned directly.
-    - A bare filename (e.g. ``"etos192us.img"``) is also looked up in
+    - A bare filename (e.g. ``"etos192us.img"``) is also probed directly in
       ``rom_dir`` / ``NEOST_ROM_DIR`` and ``app_root/usr/roms``.
-    If ``explicit`` is ``None``, resolves ``etos192us.img`` with the same
-    precedence (``rom_dir`` / ``NEOST_ROM_DIR`` first, then
-    ``app_root/usr/roms``).
+    If ``explicit`` is ``None``, probes ``etos192us.img`` directly in
+    precedence order (``rom_dir`` / ``NEOST_ROM_DIR`` first, then
+    ``app_root/usr/roms``) without enumerating directories.
     """
+    search_dirs = _rom_search_dirs(app_root=app_root, rom_dir=rom_dir)
     if explicit is not None:
         candidate = Path(explicit).expanduser()
         if candidate.is_file():
             return candidate.resolve()
         if not candidate.is_absolute() and candidate.parent == Path("."):
-            discovered = discover_roms(app_root=app_root, rom_dir=rom_dir)
-            if candidate.name in discovered:
-                return discovered[candidate.name]
+            for directory in search_dirs:
+                probed = directory / candidate.name
+                if probed.is_file():
+                    return probed.resolve()
         raise RuntimeError(f"TOS ROM unavailable: {explicit}")
 
-    discovered = discover_roms(app_root=app_root, rom_dir=rom_dir)
-    if DEFAULT_BUNDLED_ROM in discovered:
-        return discovered[DEFAULT_BUNDLED_ROM]
+    for directory in search_dirs:
+        probed = directory / DEFAULT_BUNDLED_ROM
+        if probed.is_file():
+            return probed.resolve()
     raise RuntimeError(
         f"TOS ROM unavailable ({DEFAULT_BUNDLED_ROM} not found); "
         "pass a ROM path, set NEOST_ROM_DIR, or use the NeoST AppImage"
