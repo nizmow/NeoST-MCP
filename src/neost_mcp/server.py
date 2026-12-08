@@ -346,6 +346,8 @@ def create_server(
         acsi_source: str | None = None,
         partition_offset: int | None = None,
         require_paths: list[str] | None = None,
+        floppy_a: str | None = None,
+        floppy_b: str | None = None,
         auto: str | None = None,
         extra_options: list[str] | None = None,
         slots: int | None = None,
@@ -359,10 +361,17 @@ def create_server(
         automatically cloned into the session's fresh artifact directory and
         never mutated in place. The session's disposable copy is returned as
         ``cloned_disk`` (inspect it with ``disk_ls`` / ``disk_copy_out`` using
-        ``image_path=cloned_disk`` after ``session_close``). Raw disk-mounting
-        flags in ``extra_options`` (``--acsi``, ``--hd``, ``--sd1``, ``--sd2``,
-        ``--from-cfg``, writable ``--usb1``/``--usb2``, or ``--disk`` without
-        ``--disk-ro``) are rejected.
+        ``image_path=cloned_disk`` after ``session_close``).
+
+        Optional ``floppy_a`` and ``floppy_b`` paths are similarly cloned into
+        ``<session>/floppies/`` and mounted at boot (``--disk`` / ``--diskb``)
+        so TOS/MagiC detect them during boot without modifying the source
+        images. Passing ``floppy_a`` automatically disables the default
+        ``--no-disk`` flag unless ``no_disk=True`` was explicitly requested
+        (which is rejected). Raw disk-mounting flags in ``extra_options``
+        (``--acsi``, ``--hd``, ``--sd1``, ``--sd2``, ``--from-cfg``, writable
+        ``--usb1``/``--usb2``, or ``--disk`` without ``--disk-ro``) are
+        rejected.
 
         The session's effective ``keyboard_layout`` is resolved in order:
         explicit ``keyboard_layout`` argument > profile ``keyboard_layout`` >
@@ -381,6 +390,8 @@ def create_server(
             acsi_source=acsi_source,
             partition_offset=partition_offset,
             require_paths=tuple(require_paths) if require_paths else (),
+            floppy_a=floppy_a,
+            floppy_b=floppy_b,
             auto=auto,
             extra_options=tuple(extra_options) if extra_options else (),
             slots=slots,
@@ -1329,6 +1340,10 @@ def create_server(
             except BaseException:
                 cloned.path.unlink(missing_ok=True)
                 raise
+            if normalized_drive == "A":
+                record.floppy_a = cloned.path
+            else:
+                record.floppy_b = cloned.path
             return {
                 "session_id": session_id,
                 "drive": normalized_drive,
@@ -1346,6 +1361,10 @@ def create_server(
             if normalized_drive not in ("A", "B"):
                 raise ValueError("drive must be 'A' or 'B'")
             record.host.server.eject(normalized_drive)
+            if normalized_drive == "A":
+                record.floppy_a = None
+            else:
+                record.floppy_b = None
             return {"session_id": session_id, "drive": normalized_drive, "ejected": True}
 
         return await _run_sync(_get_manager().execute, session_id, _eject)

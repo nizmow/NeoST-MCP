@@ -766,35 +766,96 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         )
                         self.assertFalse(cp.is_error)
 
-                    # Floppy insert clones the source .st into the session dir before mounting.
-                    floppy = self.root / "blank.st"
-                    floppy.write_bytes(b"\x00" * (80 * 9 * 2 * 512))
+                    # Floppy boot-time mount (floppy_a + floppy_b) and runtime eject/re-insert.
+                    floppy_a = self.root / "boot_a.st"
+                    floppy_b = self.root / "data_b.st"
+                    floppy_a.write_bytes(b"\x00" * (80 * 9 * 2 * 512))
+                    floppy_b.write_bytes(b"\x00" * (80 * 9 * 2 * 512))
+
+                    # Reject conflicting floppy_a + no_disk=True.
+                    bad_floppy_start = await client.call_tool(
+                        "session_start",
+                        {
+                            "profile": "emutos-st",
+                            "floppy_a": str(floppy_a),
+                            "no_disk": True,
+                        },
+                    )
+                    self.assertTrue(bad_floppy_start.is_error)
+
                     start_res = await client.call_tool(
-                        "session_start", {"profile": "emutos-st", "timeout": 30.0}
+                        "session_start",
+                        {
+                            "profile": "emutos-st",
+                            "floppy_a": str(floppy_a),
+                            "floppy_b": str(floppy_b),
+                            "timeout": 30.0,
+                        },
                     )
                     self.assertFalse(start_res.is_error)
                     assert start_res.structured_content is not None
                     sid = start_res.structured_content["session_id"]
+                    session_dir = Path(start_res.structured_content["artifact_dir"]).resolve()
+                    boot_a = Path(start_res.structured_content["floppy_a"])
+                    boot_b = Path(start_res.structured_content["floppy_b"])
+                    self.assertNotEqual(boot_a.resolve(), floppy_a.resolve())
+                    self.assertNotEqual(boot_b.resolve(), floppy_b.resolve())
+                    self.assertTrue(boot_a.resolve().is_relative_to(session_dir))
+                    self.assertTrue(boot_b.resolve().is_relative_to(session_dir))
 
-                    ins_res = await client.call_tool(
-                        "floppy_insert",
-                        {"session_id": sid, "drive": "A", "path": str(floppy)},
-                    )
-                    self.assertFalse(ins_res.is_error)
-                    assert ins_res.structured_content is not None
-                    mounted = Path(ins_res.structured_content["mounted_path"])
-                    self.assertNotEqual(mounted.resolve(), floppy.resolve())
-                    self.assertTrue(
-                        mounted.resolve().is_relative_to(
-                            Path(start_res.structured_content["artifact_dir"]).resolve()
-                        )
-                    )
-
+                    # Eject drive A, confirm session_list clears floppy_a, then re-insert same source
+                    # without colliding with the initial boot-time clone filename.
                     ej_res = await client.call_tool(
                         "floppy_eject", {"session_id": sid, "drive": "A"}
                     )
                     self.assertFalse(ej_res.is_error)
+                    listed = await client.call_tool("session_list", {})
+                    assert listed.structured_content is not None
+                    entry = next(
+                        s for s in listed.structured_content["sessions"]
+                        if s["session_id"] == sid
+                    )
+                    self.assertIsNone(entry["floppy_a"])
+                    self.assertEqual(entry["floppy_b"], str(boot_b))
+
+                    ins_res = await client.call_tool(
+                        "floppy_insert",
+                        {"session_id": sid, "drive": "A", "path": str(floppy_a)},
+                    )
+                    self.assertFalse(ins_res.is_error)
+                    assert ins_res.structured_content is not None
+                    mounted = Path(ins_res.structured_content["mounted_path"])
+                    self.assertNotEqual(mounted.resolve(), floppy_a.resolve())
+                    self.assertNotEqual(mounted.resolve(), boot_a.resolve())
+                    self.assertTrue(mounted.resolve().is_relative_to(session_dir))
+
+                    listed2 = await client.call_tool("session_list", {})
+                    assert listed2.structured_content is not None
+                    entry2 = next(
+                        s for s in listed2.structured_content["sessions"]
+                        if s["session_id"] == sid
+                    )
+                    self.assertEqual(entry2["floppy_a"], str(mounted))
+
                     await client.call_tool("session_close", {"session_id": sid})
+
+                    # Boot with floppy_b only (keeping drive A empty via --no-disk).
+                    start_b = await client.call_tool(
+                        "session_start",
+                        {
+                            "profile": "emutos-st",
+                            "floppy_b": str(floppy_b),
+                            "timeout": 30.0,
+                        },
+                    )
+                    self.assertFalse(start_b.is_error)
+                    assert start_b.structured_content is not None
+                    self.assertIsNone(start_b.structured_content["floppy_a"])
+                    self.assertIsNotNone(start_b.structured_content["floppy_b"])
+                    await client.call_tool(
+                        "session_close",
+                        {"session_id": start_b.structured_content["session_id"]},
+                    )
             finally:
                 manager.shutdown()
 

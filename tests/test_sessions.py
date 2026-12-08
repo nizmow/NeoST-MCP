@@ -646,6 +646,54 @@ class SessionManagerTests(unittest.TestCase):
         finally:
             manager.shutdown()
 
+    def test_start_session_with_floppy_a_and_floppy_b_clones_and_handles_no_disk(self):
+        src_a = self.root / "boot.st"
+        src_b = self.root / "data.st"
+        src_a.write_bytes(b"floppy-a-bytes")
+        src_b.write_bytes(b"floppy-b-bytes")
+        manager = self.make_manager()
+        try:
+            # 1. Passing floppy_a with emutos-st (profile no_disk=True) drops --no-disk automatically.
+            started = manager.start_session(
+                profile="emutos-st", floppy_a=src_a, floppy_b=src_b
+            )
+            self.assertIsNotNone(started["floppy_a"])
+            self.assertIsNotNone(started["floppy_b"])
+            fa_path = Path(str(started["floppy_a"]))
+            fb_path = Path(str(started["floppy_b"]))
+            self.assertNotEqual(fa_path.resolve(), src_a.resolve())
+            self.assertNotEqual(fb_path.resolve(), src_b.resolve())
+            self.assertTrue(fa_path.is_file())
+            self.assertTrue(fb_path.is_file())
+            srv = FakeServer.instances[-1]
+            self.assertNotIn("--no-disk", srv.options)
+            self.assertIn("--disk", srv.options)
+            self.assertIn(str(fa_path.resolve()), srv.options)
+            self.assertIn("--diskb", srv.options)
+            self.assertIn(str(fb_path.resolve()), srv.options)
+            manager.close_session(str(started["session_id"]))
+
+            # 2. Passing floppy_b only preserves --no-disk for drive A and mounts --diskb.
+            started_b = manager.start_session(profile="emutos-st", floppy_b=src_b)
+            self.assertIsNone(started_b["floppy_a"])
+            self.assertIsNotNone(started_b["floppy_b"])
+            srv_b = FakeServer.instances[-1]
+            self.assertIn("--no-disk", srv_b.options)
+            self.assertIn("--diskb", srv_b.options)
+            manager.close_session(str(started_b["session_id"]))
+
+            # 3. Explicit conflict floppy_a + no_disk=True and missing floppy fail cleanly.
+            with self.assertRaisesRegex(ValueError, "no_disk"):
+                manager.start_session(profile="emutos-st", floppy_a=src_a, no_disk=True)
+            with self.assertRaisesRegex(ValueError, "--no-disk"):
+                manager.start_session(
+                    profile="emutos-st", floppy_a=src_a, extra_options=["--no-disk"]
+                )
+            with self.assertRaises(FileNotFoundError):
+                manager.start_session(profile="emutos-st", floppy_a=self.root / "missing.st")
+        finally:
+            manager.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -113,7 +113,7 @@ Execution, state-load, screenshot, keyboard, and mouse tools return normalized o
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
 |---|---|
-| `session_start` | Start an isolated headless session (pass `path` from `disk_clone`/`disk_create_ahdi` as `acsi_source` — auto-cloned into `cloned_disk`; sets `keyboard_layout` via explicit arg > profile > TOS ROM `os_conf` > `us`) |
+| `session_start` | Start an isolated headless session (auto-clones `acsi_source` into `cloned_disk` and optional `floppy_a`/`floppy_b` into `<session>/floppies/`; sets `keyboard_layout` via explicit arg > profile > TOS ROM `os_conf` > `us`) |
 | `session_close` | Send `quit`, verify zero exit status, release slot (keeps artifacts unless `delete_artifacts=True`) |
 | `session_list` | List active sessions with frame count, machine/ROM, uptime, and artifact directory |
 | `neost_info` | Report discovered `neost-headless` / AppImage, version, ROMs, profiles, `mtools`, and limits |
@@ -172,7 +172,7 @@ Disk handoff: `disk_create_ahdi` and `disk_clone` return `path` (also `image_pat
 
 ## Core Safety Guarantees
 
-- **Source images are never mutated in place:** ACSI images passed to `session_start` and floppies passed to `floppy_insert` are always cloned into the session artifact directory. Raw `--acsi`, `--hd`, `--sd1`, `--sd2`, `--from-cfg`, writable `--usb1`/`--usb2`, and `--disk`/`--diskb`/`--disk-at` without `--disk-ro` are rejected.
+- **Source images are never mutated in place:** ACSI images (`acsi_source`) and boot floppies (`floppy_a`/`floppy_b`) passed to `session_start`, as well as runtime floppies passed to `floppy_insert`, are always cloned into the session artifact directory. Raw `--acsi`, `--hd`, `--sd1`, `--sd2`, `--from-cfg`, writable `--usb1`/`--usb2`, and `--disk`/`--diskb`/`--disk-at` without `--disk-ro` are rejected.
 - **Strict disk write guard:** `disk_copy_in`, `disk_mkdir`, and `disk_remove` only operate on tracked clones inside `NEOST_ARTIFACT_ROOT` that are not mounted by any active or closing session, and every `mtools` guest operand must use the `::` namespace.
 - **Bounded execution & process cleanup:** Commands share a single deadline across non-blocking stdin writes and stdout replies; transport errors, timeouts, idle expiry, client disconnect, `atexit`, and `SIGTERM`/`SIGINT` all reap `neost-headless` cleanly while preserving `protocol.log` and `diagnostics.log`.
 
