@@ -144,7 +144,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 ### 4. Inspection & Vision
 | Tool | Description |
 |---|---|
-| `screenshot` | Capture raw P6 PPM + PNG and return MCP `ImageContent` (`image/png`) + metadata (set `grid=True`, `grid_step=50` for a separate `.grid.png` coordinate overlay without altering raw `.ppm`/`.png`) |
+| `screenshot` | Capture raw P6 PPM + PNG and return MCP `ImageContent` (`image/png`) + metadata (set `grid=True`, `grid_step=50` for a separate `screenshots-grid/` coordinate overlay without altering raw `.ppm`/`.png`) |
 | `diff_screenshots` | Pixel diff count, inclusive bounding box, and optional region check between two PPMs |
 | `peek` | Read `1..4096` bytes of guest RAM (`0..0xFFFFFF`) as hex + printable ASCII preview |
 | `probe_add` | Register a 1/2/4-byte memory probe included in every subsequent `Observation` |

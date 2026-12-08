@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -222,6 +223,19 @@ class ScreenTests(unittest.TestCase):
             self.assertEqual(grid_path, root / "desktop.grid.png")
             self.assertEqual(grid_path.read_bytes(), grid_bytes)
             # Source PPM is completely untouched.
+            self.assertEqual(ppm.read_bytes(), original_ppm_bytes)
+
+            # Reject destinations that refer to the source PPM (direct, symlink, hardlink).
+            with self.assertRaisesRegex(ValueError, "must not refer to the source PPM"):
+                ppm_to_grid_png(ppm, ppm, step=50)
+            symlink_dest = root / "link.png"
+            symlink_dest.symlink_to(ppm)
+            with self.assertRaisesRegex(ValueError, "must not refer to the source PPM"):
+                ppm_to_grid_png(ppm, symlink_dest, step=50)
+            hardlink_dest = root / "hard.png"
+            os.link(ppm, hardlink_dest)
+            with self.assertRaisesRegex(ValueError, "must not refer to the source PPM"):
+                ppm_to_grid_png(ppm, hardlink_dest, step=50)
             self.assertEqual(ppm.read_bytes(), original_ppm_bytes)
 
 

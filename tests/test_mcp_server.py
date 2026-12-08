@@ -272,6 +272,49 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(same_diff.structured_content["diff_pixels"], 0)
                 self.assertTrue(same_diff.structured_content["identical"])
 
+                # Grid overlays live in a separate screenshots-grid/ namespace and never
+                # overwrite another capture's raw PNG in either capture order.
+                # Order 1: raw "pair-a.grid.ppm", then gridded "pair-a.ppm"
+                raw_a = await client.call_tool(
+                    "screenshot",
+                    {"session_id": sid, "name": "pair-a.grid.ppm", "return_image": False},
+                )
+                self.assertFalse(raw_a.is_error)
+                assert raw_a.structured_content is not None
+                raw_a_png = Path(raw_a.structured_content["png_path"])
+                raw_a_bytes = raw_a_png.read_bytes()
+
+                gridded_a = await client.call_tool(
+                    "screenshot",
+                    {"session_id": sid, "name": "pair-a.ppm", "return_image": False, "grid": True},
+                )
+                self.assertFalse(gridded_a.is_error)
+                assert gridded_a.structured_content is not None
+                gridded_a_png = Path(gridded_a.structured_content["grid_png_path"])
+                self.assertNotEqual(gridded_a_png.resolve(), raw_a_png.resolve())
+                self.assertEqual(gridded_a_png.parent.name, "screenshots-grid")
+                self.assertEqual(raw_a_png.read_bytes(), raw_a_bytes)
+
+                # Order 2: gridded "pair-b.ppm", then raw "pair-b.grid.ppm"
+                gridded_b = await client.call_tool(
+                    "screenshot",
+                    {"session_id": sid, "name": "pair-b.ppm", "return_image": False, "grid": True},
+                )
+                self.assertFalse(gridded_b.is_error)
+                assert gridded_b.structured_content is not None
+                gridded_b_png = Path(gridded_b.structured_content["grid_png_path"])
+                gridded_b_bytes = gridded_b_png.read_bytes()
+
+                raw_b = await client.call_tool(
+                    "screenshot",
+                    {"session_id": sid, "name": "pair-b.grid.ppm", "return_image": False},
+                )
+                self.assertFalse(raw_b.is_error)
+                assert raw_b.structured_content is not None
+                raw_b_png = Path(raw_b.structured_content["png_path"])
+                self.assertNotEqual(gridded_b_png.resolve(), raw_b_png.resolve())
+                self.assertEqual(gridded_b_png.read_bytes(), gridded_b_bytes)
+
                 # 4. Save/load and export/import state
                 save_res = await client.call_tool("save_state", {"session_id": sid, "slot": 1})
                 self.assertFalse(save_res.is_error)

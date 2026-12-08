@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import struct
 import zlib
 
@@ -298,6 +299,17 @@ def ppm_to_grid_png_bytes(
     return width, height, encode_png(width, height, annotated, compress_level=compress_level)
 
 
+def _same_file_target(source: Path, destination: Path) -> bool:
+    if destination.resolve() == source.resolve():
+        return True
+    if destination.exists() and source.exists():
+        try:
+            return os.path.samefile(source, destination)
+        except OSError:
+            return False
+    return False
+
+
 def ppm_to_grid_png(
     ppm_path: Path | str,
     png_path: Path | str | None = None,
@@ -312,6 +324,10 @@ def ppm_to_grid_png(
         if png_path is not None
         else source.with_name(f"{source.stem}.grid.png")
     )
+    if _same_file_target(source, destination):
+        raise ValueError(
+            f"destination PNG path must not refer to the source PPM: {destination}"
+        )
     _, _, png_bytes = ppm_to_grid_png_bytes(
         source, step=step, compress_level=compress_level
     )

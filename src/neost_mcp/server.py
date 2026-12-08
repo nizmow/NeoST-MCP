@@ -184,7 +184,10 @@ def _capture_record_screenshot(
     }
     image_bytes = raw_png_bytes
     if grid:
-        grid_png_path = ppm_path.with_name(f"{ppm_path.stem}.grid.png")
+        grid_dir = record.artifact_dir / "screenshots-grid"
+        rel_png = png_path.resolve().relative_to(shots_dir.resolve())
+        grid_png_path = grid_dir / rel_png
+        grid_png_path.parent.mkdir(parents=True, exist_ok=True)
         grid_rgb = overlay_coordinate_grid(width, height, rgb, step=grid_step)
         grid_png_bytes = encode_png(width, height, grid_rgb)
         grid_png_path.write_bytes(grid_png_bytes)
@@ -392,8 +395,8 @@ def create_server(
         Set ``return_image=True`` (and optionally ``screenshot_name`` and
         ``grid=True`` / ``grid_step``) to capture and return a PNG
         ``ImageContent`` atomically from the final frame. When ``grid=True``,
-        the coordinate grid is drawn onto a separate ``.grid.png`` while
-        keeping the raw ``.ppm`` and ``.png`` untouched.
+        the coordinate grid is written under a separate ``screenshots-grid/``
+        directory while keeping the raw ``.ppm`` and ``.png`` untouched.
         """
         _validate_grid_options(grid, grid_step)
         mgr = _get_manager()
@@ -453,8 +456,8 @@ def create_server(
         Set ``return_image=True`` (and optionally ``screenshot_name`` and
         ``grid=True`` / ``grid_step``) to capture and return a PNG
         ``ImageContent`` atomically from the final frame. When ``grid=True``,
-        the coordinate grid is drawn onto a separate ``.grid.png`` while
-        keeping the raw ``.ppm`` and ``.png`` untouched.
+        the coordinate grid is written under a separate ``screenshots-grid/``
+        directory while keeping the raw ``.ppm`` and ``.png`` untouched.
         """
         _validate_grid_options(grid, grid_step)
         mgr = _get_manager()
@@ -882,9 +885,9 @@ def create_server(
         """Capture the current framebuffer as PPM + PNG and optionally return an MCP PNG ``ImageContent``.
 
         When ``grid=True``, draws subtle coordinate grid lines and axis tick
-        labels (every ``grid_step`` pixels, default 50) onto a separate
-        ``.grid.png`` returned in ``ImageContent``, leaving the raw ``.ppm``,
-        raw ``.png``, and ``screen`` hash completely untouched.
+        labels (every ``grid_step`` pixels, default 50) onto a separate PNG
+        under ``screenshots-grid/`` returned in ``ImageContent``, leaving the
+        raw ``.ppm``, raw ``.png``, and ``screen`` hash completely untouched.
         """
         _validate_grid_options(grid, grid_step)
 

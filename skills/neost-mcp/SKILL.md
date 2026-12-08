@@ -41,7 +41,7 @@ Never try to mount master disk images writable. Follow the clone-stage-boot-extr
 A clean emulator exit or elapsed frame count does not prove a guest program worked.
 
 - Call `screenshot(session_id, name="before.ppm")` and `screenshot(session_id, name="after.ppm")` to inspect rendered PNGs directly.
-- Pass `grid=True` (with optional `grid_step=50`) to `screenshot`, `run_until_stable`, or `run_until_change` when you need exact `(x, y)` pixel coordinates for clicking GEM desktop icons, menus, or dialog buttons — the coordinate grid is rendered onto a separate `.grid.png` while keeping raw `.ppm`, `.png`, and `screen` hashes untouched for `diff_screenshots`.
+- Pass `grid=True` (with optional `grid_step=50`) to `screenshot(session_id, grid=True)`, or `grid=True, return_image=True` to `run_until_stable` / `run_until_change` (which default to `return_image=False`), when you need exact `(x, y)` pixel coordinates for clicking GEM desktop icons, menus, or dialog buttons — the coordinate grid is rendered into a separate `screenshots-grid/` PNG while keeping raw `.ppm`, `.png`, and `screen` hashes untouched for `diff_screenshots`.
 - Use `diff_screenshots(first_path, second_path, region=[left, top, right, bottom])` to verify whether a UI region actually changed and check whether changes stayed inside an expected bounding box.
 
 ## 5. Input Discipline (IKBD Mouse & Keyboard)
