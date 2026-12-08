@@ -263,6 +263,65 @@ class HostTests(unittest.TestCase):
         host.start()
         with self.assertRaisesRegex(RuntimeError, "before starting"):
             host.prepare_image(self.root / "source.img")
+        with self.assertRaisesRegex(RuntimeError, "before starting"):
+            host.prepare_floppy("A", self.root / "disk.st")
+
+    def test_prepare_floppy_clones_into_session_and_builds_start_options(self):
+        src_a = self.root / "boot.st"
+        src_b = self.root / "data.st"
+        src_a.write_bytes(b"floppy-a")
+        src_b.write_bytes(b"floppy-b")
+
+        host = self.host(options=["--machine", "st"])
+        fa = host.prepare_floppy("a", src_a)
+        fb = host.prepare_floppy("B", src_b)
+        self.assertEqual(fa.path.parent, (self.root / "artifacts/floppies").resolve())
+        self.assertEqual(fb.path.parent, (self.root / "artifacts/floppies").resolve())
+        self.assertEqual(fa.path.read_bytes(), b"floppy-a")
+        self.assertEqual(fb.path.read_bytes(), b"floppy-b")
+
+        server = host.start()
+        self.assertIn("--disk", server.options)
+        self.assertIn(str(fa.path.resolve()), server.options)
+        self.assertIn("--diskb", server.options)
+        self.assertIn(str(fb.path.resolve()), server.options)
+
+        # Reject invalid drive, missing file, escaping destination, and --no-disk conflict.
+        host2 = NeoSTHost(
+            self.root / "neost-headless",
+            self.root / "tos.img",
+            self.root / "artifacts2",
+            options=["--no-disk"],
+        )
+        with self.assertRaisesRegex(ValueError, "drive must be"):
+            host2.prepare_floppy("C", src_a)
+        with self.assertRaises(FileNotFoundError):
+            host2.prepare_floppy("A", self.root / "missing.st")
+        with self.assertRaisesRegex(ValueError, "destination_name"):
+            host2.prepare_floppy("A", src_a, destination_name="../escape.st")
+        host2.prepare_floppy("A", src_a)
+        with self.assertRaisesRegex(ValueError, "--no-disk"):
+            host2.start()
+
+        # Uncloned floppy injected via constructor or attribute mutation is rejected.
+        uncloned_file = self.root / "artifacts/uncloned.st"
+        uncloned_file.parent.mkdir(parents=True, exist_ok=True)
+        uncloned_file.write_bytes(b"raw")
+        with self.assertRaisesRegex(ValueError, "cloned DiskImage"):
+            self.host(floppy_a=DiskImage(uncloned_file, 0))
+
+        # Long valid source filenames (~248 bytes) stay within 255-byte NAME_MAX and keep extension.
+        long_src = self.root / (("x" * 245) + ".st")
+        long_src.write_bytes(b"long-floppy")
+        host3 = NeoSTHost(
+            self.root / "neost-headless",
+            self.root / "tos.img",
+            self.root / "artifacts3",
+        )
+        fl = host3.prepare_floppy("A", long_src)
+        self.assertLessEqual(len(fl.path.name.encode("utf-8")), 255)
+        self.assertEqual(fl.path.suffix, ".st")
+        self.assertEqual(fl.path.read_bytes(), b"long-floppy")
 
     def test_move_to_requires_calibration_when_auto_calibrate_disabled(self):
         host = self.host()

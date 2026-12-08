@@ -26,7 +26,12 @@ from .core.common import (
     resolve_rom,
     run,
 )
-from .core.host import NeoSTHost, _validate_options
+from .core.host import (
+    NeoSTHost,
+    _bounded_floppy_clone_name,
+    _extract_raw_floppy_paths,
+    _validate_options,
+)
 from .core.image import DiskImage
 from .core.server import (
     NeoSTError,
@@ -80,6 +85,8 @@ class SessionRecord:
     machine: str | None = None
     keyboard_layout: str = "us"
     cloned_disk: Path | None = None
+    floppy_a: Path | None = None
+    floppy_b: Path | None = None
     identity: str = ""
     created_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
@@ -103,6 +110,8 @@ class SessionRecord:
             "rom": str(self.rom),
             "artifact_dir": str(self.artifact_dir),
             "cloned_disk": str(self.cloned_disk) if self.cloned_disk is not None else None,
+            "floppy_a": str(self.floppy_a) if self.floppy_a is not None else None,
+            "floppy_b": str(self.floppy_b) if self.floppy_b is not None else None,
             "frame": obs.frame if obs is not None else None,
             "screen": obs.screen if obs is not None else None,
             "uptime_seconds": round(max(0.0, current - self.created_at), 3),
@@ -351,6 +360,8 @@ class SessionManager:
         acsi_source: str | Path | None = None,
         partition_offset: int | None = None,
         require_paths: Sequence[str] = (),
+        floppy_a: str | Path | None = None,
+        floppy_b: str | Path | None = None,
         auto: str | None = None,
         extra_options: Sequence[str] = (),
         slots: int | None = None,
@@ -386,9 +397,29 @@ class SessionManager:
         eff_mono = mono if mono is not None else (
             selected_profile.mono if selected_profile else False
         )
-        eff_no_disk = no_disk if no_disk is not None else (
-            selected_profile.no_disk if selected_profile else True
-        )
+        if floppy_a is not None and no_disk is True:
+            raise ValueError("cannot pass both floppy_a and no_disk=True")
+        if floppy_a is not None:
+            eff_no_disk = False
+        else:
+            eff_no_disk = no_disk if no_disk is not None else (
+                selected_profile.no_disk if selected_profile else True
+            )
+
+        floppy_a_source: Path | None = None
+        if floppy_a is not None:
+            if any(ch in str(floppy_a) for ch in "\r\n\0"):
+                raise ValueError(f"invalid floppy_a path: {floppy_a!r}")
+            floppy_a_source = Path(floppy_a).expanduser().resolve()
+            if not floppy_a_source.is_file():
+                raise FileNotFoundError(f"floppy_a image not found: {floppy_a_source}")
+        floppy_b_source: Path | None = None
+        if floppy_b is not None:
+            if any(ch in str(floppy_b) for ch in "\r\n\0"):
+                raise ValueError(f"invalid floppy_b path: {floppy_b!r}")
+            floppy_b_source = Path(floppy_b).expanduser().resolve()
+            if not floppy_b_source.is_file():
+                raise FileNotFoundError(f"floppy_b image not found: {floppy_b_source}")
         eff_enable_gemdos = enable_gemdos if enable_gemdos is not None else (
             selected_profile.enable_gemdos if selected_profile else True
         )
@@ -432,6 +463,14 @@ class SessionManager:
         options.extend(extra_options)
         # Validate raw options upfront before touching the filesystem.
         _validate_options(options)
+        if floppy_a_source is not None:
+            if "--no-disk" in options:
+                raise ValueError("cannot pass both floppy_a and '--no-disk'")
+            if any(opt == "--disk" or opt.startswith("--disk=") for opt in options):
+                raise ValueError("cannot combine floppy_a with explicit '--disk'")
+        if floppy_b_source is not None:
+            if any(opt == "--diskb" or opt.startswith("--diskb=") for opt in options):
+                raise ValueError("cannot combine floppy_b with explicit '--diskb'")
 
         # Reap crashed sessions before enforcing concurrency cap.
         self.reap_dead()
@@ -501,6 +540,33 @@ class SessionManager:
                 )
                 starting_disk = cloned_image.path.resolve()
 
+            floppy_counter = 0
+            raw_floppy_a, raw_floppy_b = _extract_raw_floppy_paths(options)
+            mounted_floppy_a: Path | None = raw_floppy_a
+            mounted_floppy_b: Path | None = raw_floppy_b
+            if floppy_a_source is not None:
+                floppy_counter += 1
+                clone_name_a = _bounded_floppy_clone_name(
+                    "A", floppy_counter, floppy_a_source.name
+                )
+                cloned_a = host.prepare_floppy(
+                    "A",
+                    floppy_a_source,
+                    destination_name=f"floppies/{clone_name_a}",
+                )
+                mounted_floppy_a = cloned_a.path
+            if floppy_b_source is not None:
+                floppy_counter += 1
+                clone_name_b = _bounded_floppy_clone_name(
+                    "B", floppy_counter, floppy_b_source.name
+                )
+                cloned_b = host.prepare_floppy(
+                    "B",
+                    floppy_b_source,
+                    destination_name=f"floppies/{clone_name_b}",
+                )
+                mounted_floppy_b = cloned_b.path
+
             with self._registry_lock:
                 if self._shutting_down:
                     raise SessionClosedError("SessionManager is shutting down")
@@ -520,10 +586,13 @@ class SessionManager:
                 machine=eff_machine,
                 keyboard_layout=detected_layout,
                 cloned_disk=starting_disk,
+                floppy_a=mounted_floppy_a,
+                floppy_b=mounted_floppy_b,
                 identity=server.identity,
                 created_at=now,
                 last_activity=now,
                 last_observation=initial_obs,
+                floppy_counter=floppy_counter,
             )
 
             with self._registry_lock:

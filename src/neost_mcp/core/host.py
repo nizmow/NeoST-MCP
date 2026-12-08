@@ -44,6 +44,59 @@ _FLOPPY_FLAGS = frozenset({"--disk", "--diskb", "--disk-at"})
 _USB_FLAGS = frozenset({"--usb1", "--usb2"})
 
 
+def _bounded_floppy_clone_name(
+    drive: str,
+    counter: int,
+    source_name: str,
+    *,
+    max_bytes: int = 255,
+) -> str:
+    """Build a unique floppy clone basename within POSIX's 255-byte filename limit."""
+    prefix = f"drive{drive}-{counter:04d}-"
+    parsed = Path(source_name)
+    suffix = parsed.suffix
+    stem = parsed.stem
+    suffix_bytes = suffix.encode("utf-8")
+    if len(suffix_bytes) > 32:
+        suffix = ""
+        suffix_bytes = b""
+    prefix_bytes = prefix.encode("utf-8")
+    budget = max_bytes - len(prefix_bytes) - len(suffix_bytes)
+    stem_bytes = stem.encode("utf-8")
+    if len(stem_bytes) <= budget:
+        return f"{prefix}{stem}{suffix}"
+    trimmed = stem_bytes[:max(1, budget)].decode("utf-8", errors="ignore")
+    if not trimmed:
+        trimmed = "disk"
+    return f"{prefix}{trimmed}{suffix}"
+
+
+def _extract_raw_floppy_paths(options: Sequence[str]) -> tuple[Path | None, Path | None]:
+    """Return resolved ``(floppy_a, floppy_b)`` paths from validated raw ``--disk``/``--diskb`` flags."""
+    floppy_a: Path | None = None
+    floppy_b: Path | None = None
+    index = 0
+    while index < len(options):
+        token = options[index]
+        flag, has_eq, eq_value = token.partition("=")
+        if flag == "--no-disk":
+            floppy_a = None
+        elif flag in ("--disk", "--diskb"):
+            value = eq_value if has_eq else (
+                options[index + 1] if index + 1 < len(options) else ""
+            )
+            if value:
+                resolved = Path(value).expanduser().resolve()
+                if flag == "--disk":
+                    floppy_a = resolved
+                else:
+                    floppy_b = resolved
+            if not has_eq:
+                index += 1
+        index += 1
+    return floppy_a, floppy_b
+
+
 def _validate_options(options: Sequence[str]) -> list[str]:
     """Reject raw CLI flags that would bypass session-owned disk cloning."""
     validated = [str(opt) for opt in options]
@@ -82,6 +135,7 @@ class NeoSTHost:
 
     def __init__(self, headless: Path | str, rom: Path | str, output: Path | str, *,
                  options: Sequence[str] = (), image: DiskImage | None = None,
+                 floppy_a: DiskImage | None = None, floppy_b: DiskImage | None = None,
                  guest_root: Path | str | None = None, enable_gemdos: bool = True,
                  auto: str | None = None, timeout: float = 180.0,
                  slots: int = 64):
@@ -93,6 +147,13 @@ class NeoSTHost:
         if image is not None:
             self._validate_session_image(image)
         self.image = image
+        self.floppies: dict[str, DiskImage] = {}
+        if floppy_a is not None:
+            self._validate_session_image(floppy_a)
+            self.floppies["A"] = floppy_a
+        if floppy_b is not None:
+            self._validate_session_image(floppy_b)
+            self.floppies["B"] = floppy_b
         if guest_root is not None:
             self.guest_root: Path | None = Path(guest_root)
             self.guest_root.mkdir(parents=True, exist_ok=True)
@@ -109,6 +170,7 @@ class NeoSTHost:
         self._screen: tuple[int, int] | None = None
         self._calibrated_live_screen: tuple[int, int] | None = None
         self._calibration_count: int = 0
+        self._floppy_counter: int = 0
 
     def _validate_session_image(self, image: DiskImage) -> Path:
         """Ensure ``image`` is a session-owned clone inside ``self.output``."""
@@ -203,6 +265,44 @@ class NeoSTHost:
         self.image = image
         return image
 
+    def prepare_floppy(self, drive: str, source: Path | str, *,
+                       destination_name: str | None = None) -> DiskImage:
+        """Clone a floppy image into this host's output directory for boot-time mount.
+
+        Call this before :meth:`start`; a running server has already fixed its
+        boot-time media options (use ``server.insert()`` after start).
+        """
+        if self._server is not None:
+            raise RuntimeError("prepare floppies before starting NeoSTHost")
+        normalized_drive = drive.strip().upper() if isinstance(drive, str) else ""
+        if normalized_drive not in ("A", "B"):
+            raise ValueError("drive must be 'A' or 'B'")
+        source_path = Path(source).expanduser().resolve()
+        if any(ch in str(source_path) for ch in "\r\n\0"):
+            raise ValueError(f"invalid floppy path: {source!r}")
+        if not source_path.is_file():
+            raise FileNotFoundError(f"floppy image not found: {source_path}")
+        if destination_name is None:
+            self._floppy_counter += 1
+            clone_name = _bounded_floppy_clone_name(
+                normalized_drive, self._floppy_counter, source_path.name
+            )
+            rel_dest = f"floppies/{clone_name}"
+        else:
+            rel_dest = destination_name
+        output_root = self.output.resolve()
+        destination = (self.output / rel_dest).resolve()
+        if not destination.is_relative_to(output_root) or destination == output_root:
+            raise ValueError(
+                f"destination_name must stay inside session output directory: {rel_dest}"
+            )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        floppy = DiskImage.clone(
+            source_path, destination, partition_offset=0, overwrite=False
+        )
+        self.floppies[normalized_drive] = floppy
+        return floppy
+
     def start(self, *, auto: str | None = None,
               on_spawn: Callable[[NeoSTServer], None] | None = None) -> NeoSTServer:
         """Start the NeoST server; safe to call once per host."""
@@ -214,6 +314,16 @@ class NeoSTHost:
         if self.image is not None:
             image_path = self._validate_session_image(self.image)
             options += ["--acsi", str(image_path)]
+        for drive, flag in (("A", "--disk"), ("B", "--diskb")):
+            floppy = self.floppies.get(drive)
+            if floppy is None:
+                continue
+            floppy_path = self._validate_session_image(floppy)
+            if drive == "A" and "--no-disk" in options:
+                raise ValueError("cannot mount floppy_a when '--no-disk' is enabled")
+            if any(opt == flag or opt.startswith(f"{flag}=") for opt in options):
+                raise ValueError(f"cannot combine floppy_{drive.lower()} with explicit {flag!r}")
+            options += [flag, str(floppy_path)]
         if self.guest_root is not None:
             options += ["--gemdos", str(self.guest_root)]
         selected_auto = auto if auto is not None else self.auto
