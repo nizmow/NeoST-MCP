@@ -22,6 +22,7 @@ from .image import DiskImage, MagiCImage, detect_partition_offset, validate_gues
 from .screen import (
     Box,
     bbox_inside,
+    diff_rgb_stats,
     diff_stats,
     encode_png,
     overlay_coordinate_grid,
@@ -60,6 +61,7 @@ __all__ = [
     "default_artifact_root",
     "detect_partition_offset",
     "detect_rom_country_code",
+    "diff_rgb_stats",
     "diff_stats",
     "discover_roms",
     "encode_png",

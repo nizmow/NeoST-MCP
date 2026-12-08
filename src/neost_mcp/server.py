@@ -36,7 +36,7 @@ from .core.image import DiskImage
 from .core.screen import (
     Box,
     bbox_inside,
-    diff_stats,
+    diff_rgb_stats,
     encode_png,
     overlay_coordinate_grid,
     read_ppm,
@@ -1017,10 +1017,29 @@ def create_server(
         parsed_expected = _parse_region(expected_region, label="expected_region")
 
         def _diff() -> dict[str, Any]:
+            first_width, first_height, first_pixels = read_ppm(first_path)
+            second_width, second_height, second_pixels = read_ppm(second_path)
+            if (first_width, first_height) != (second_width, second_height):
+                raise RuntimeError(
+                    f"screenshot sizes differ: {first_path} and {second_path}"
+                )
+
             if parsed_region is not None:
-                count, bbox = diff_stats(first_path, second_path, region=parsed_region)
+                count, bbox = diff_rgb_stats(
+                    first_width,
+                    first_height,
+                    first_pixels,
+                    second_pixels,
+                    region=parsed_region,
+                )
             else:
-                count, bbox = diff_stats(first_path, second_path, region=None)
+                count, bbox = diff_rgb_stats(
+                    first_width,
+                    first_height,
+                    first_pixels,
+                    second_pixels,
+                    region=None,
+                )
 
             result: dict[str, Any] = {
                 "diff_pixels": count,
@@ -1031,8 +1050,12 @@ def create_server(
                 result["region"] = list(parsed_region)
             if parsed_expected is not None:
                 if parsed_region is not None:
-                    full_count, full_bbox = diff_stats(
-                        first_path, second_path, region=None
+                    full_count, full_bbox = diff_rgb_stats(
+                        first_width,
+                        first_height,
+                        first_pixels,
+                        second_pixels,
+                        region=None,
                     )
                     result["full_diff_pixels"] = full_count
                     result["full_bbox"] = (

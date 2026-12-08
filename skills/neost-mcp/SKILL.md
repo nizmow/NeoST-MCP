@@ -23,8 +23,8 @@ Record the exact ROM, machine, memory, and disk image used — frame counts and 
 
 Booting TOS or MagiC takes hundreds to thousands of frames. Avoid re-booting on every test step:
 
-1. Boot to your ready state with `run_until_change` / `run_until_stable(session_id, return_image=True)` and verify visually from the screenshot (don't assume a frame count alone proves the desktop or application loaded).
-2. Save a checkpoint with `save_state(session_id, slot=0)`.
+1. Boot to your ready state: use `run_until_change` if you need to wait for boot or an app launch to start drawing (note it stops on the first screen change and returns no image by default), then wait for redraws to settle with `run_until_stable(session_id, return_image=True)` (or take a `screenshot(session_id)`). Visually confirm from the returned PNG that the desktop or application is actually ready — don't assume a frame count or a single screen change proves boot completed.
+2. Once visually confirmed ready, save a checkpoint with `save_state(session_id, slot=0)`.
 3. Iterate by restoring with `load_state(session_id, slot=0)` between experiments.
 
 > **Important:** `save_state` / `load_state` snapshot machine RAM and hardware registers only — they do **not** revert writes made to an ACSI disk image or GEMDOS host directory. If a test mutates disk media, re-stage a fresh clone before starting a new session.
@@ -34,9 +34,9 @@ Booting TOS or MagiC takes hundreds to thousands of frames. Avoid re-booting on 
 Never try to mount master disk images writable. Follow the exact path handoff:
 
 1. `disk_clone(source="/path/to/master.img")` or `disk_create_ahdi(...)` → returns a tracked cloned `path` (also `image_path`) inside `artifact_root` plus its `partition_offset`.
-2. Stage binaries or fixtures onto that clone by passing that `path` as `image_path` to `disk_mkdir`, `disk_copy_in`, `disk_remove`, or `disk_ls` (all `guest_path` arguments must start with `::`, e.g., `"::/AUTO/APP.PRG"`, using 8.3 TOS filenames; `disk_ls` reports the effective `partition_offset`, including when auto-detected).
+2. Stage binaries or fixtures onto that clone by passing that `path` as `image_path` to `disk_mkdir`, `disk_copy_in`, `disk_remove`, or `disk_ls` (all `guest_path` arguments must start with `::`, e.g., `"::/AUTO/APP.PRG"`, using 8.3 TOS filenames; `disk_ls` reports the effective `partition_offset`, including when auto-detected). If you selected a non-default partition with an explicit `partition_offset`, pass that same `partition_offset` to subsequent `disk_*` calls so they target the same partition instead of re-running auto-detection.
 3. Start the emulator with `session_start(..., acsi_source=<cloned_path>)` — `session_start` makes a fresh per-session clone and returns its path as `cloned_disk` so your staged image stays reusable.
-4. Run your test and call `session_close(session_id)` before passing `cloned_disk` as `image_path` to `disk_ls` / `disk_copy_out` (note `disk_copy_out` can overwrite an existing host file at `local_path`).
+4. Run your test and call `session_close(session_id)` before passing `cloned_disk` as `image_path` (plus the same `partition_offset` if you targeted a non-default partition) to `disk_ls` / `disk_copy_out` (note `disk_copy_out` can overwrite an existing host file at `local_path`).
 5. For floppies, use `floppy_insert(session_id, drive="A", path="/path/to/disk.st")` — the server automatically clones the `.st` into `<session>/floppies/` before inserting so the source floppy is never modified.
 
 ## 4. Visual Verification & Diff Conventions

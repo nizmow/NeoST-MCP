@@ -921,16 +921,20 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(contained_fail.structured_content["expected_region"], box)
                 self.assertFalse(contained_fail.structured_content["inside_expected_region"])
 
-                #    - Combined region + expected_region reports filtered count AND full-frame failure.
-                combined = await client.call_tool(
-                    "diff_screenshots",
-                    {
-                        "first_path": str(base),
-                        "second_path": str(both),
-                        "region": box,
-                        "expected_region": box,
-                    },
-                )
+                #    - Combined region + expected_region reads each PPM only once and reports
+                #      filtered count AND full-frame failure consistently.
+                from neost_mcp.core.screen import read_ppm as real_read_ppm
+                with mock.patch("neost_mcp.server.read_ppm", wraps=real_read_ppm) as read_spy:
+                    combined = await client.call_tool(
+                        "diff_screenshots",
+                        {
+                            "first_path": str(base),
+                            "second_path": str(both),
+                            "region": box,
+                            "expected_region": box,
+                        },
+                    )
+                self.assertEqual(read_spy.call_count, 2)
                 self.assertFalse(combined.is_error)
                 assert combined.structured_content is not None
                 self.assertEqual(combined.structured_content["diff_pixels"], 1)

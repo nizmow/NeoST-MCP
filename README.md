@@ -154,7 +154,7 @@ Execution, state-load, screenshot, keyboard, and mouse tools return normalized o
 | `read_logs` | Tail `diagnostics.log` or `protocol.log` (works for active and recently closed/dead sessions) |
 
 ### 5. Media & Disk Preparation
-Disk handoff: `disk_create_ahdi` and `disk_clone` return `path` (also `image_path`) to pass as `image_path` to `disk_*` tools and as `acsi_source` to `session_start`. `session_start` clones `acsi_source` into a per-session `cloned_disk` — after `session_close`, pass `cloned_disk` as `image_path` to `disk_ls` / `disk_copy_out`.
+Disk handoff: `disk_create_ahdi` and `disk_clone` return `path` (also `image_path`) and `partition_offset` to pass as `image_path` to `disk_*` tools and as `acsi_source` to `session_start`. `session_start` clones `acsi_source` into a per-session `cloned_disk` — after `session_close`, pass `cloned_disk` as `image_path` to `disk_ls` / `disk_copy_out`. When a clone or session targeted a non-default partition via an explicit `partition_offset`, pass that same `partition_offset` to subsequent `disk_*` calls so they inspect or modify the same partition instead of re-running auto-detection.
 
 | Tool | Description |
 |---|---|
