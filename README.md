@@ -51,14 +51,15 @@ pip install git+https://github.com/nizmow/NeoST-MCP@v0.2.0
 uv add git+https://github.com/nizmow/NeoST-MCP@v0.2.0
 ```
 
-### 3. Verify it works
+### 3. Default Workflow (Verify it works)
 
-Ask your agent to call `neost_info`, then boot EmuTOS and grab a PNG screenshot:
-1. `neost_info` → confirms `neost-headless` and bundled `etos192us.img`
-2. `session_start(profile="emutos-st")` → launches a headless Atari ST
-3. `run_frames(session_id, 120)` → boots to the desktop
-4. `screenshot(session_id)` → returns a PNG `ImageContent`
-5. `session_close(session_id)` → cleanly exits NeoST
+The standard interactive loop is **start → advance/wait → screenshot → interact → close**:
+
+1. `session_start(profile="emutos-st")` → launches a headless Atari ST (call `neost_info` first if unsure which ROMs or profiles exist)
+2. `run_until_stable(session_id, return_image=True)` (or `run_until_change` / `run_frames`) → waits for boot or UI redraws to settle
+3. `screenshot(session_id, grid=True)` → returns a PNG `ImageContent` with an optional coordinate-grid overlay for reading exact `(x, y)` coordinates
+4. `mouse_click` / `mouse_drag` / `key_press` / `type_text` → interact with the guest (absolute mouse tools auto-calibrate on first use)
+5. `session_close(session_id)` → cleanly exits NeoST and releases the session slot
 
 ---
 
@@ -107,57 +108,61 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 
 ## MCP Tool Reference (36 Tools)
 
+Execution, state-load, screenshot, keyboard, and mouse tools return normalized observation fields: `frame`, `screen_hash` (16-hex framebuffer hash), legacy `screen` (framebuffer hash, except `calibrate_mouse` where legacy `screen` remains `[width, height]`), and optional `ram` / `probes`. Tools that report framebuffer dimensions expose explicit `width`, `height`, and `screen_size: [width, height]`. All 36 tools publish MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) in `tools/list`.
+
 ### 1. Discovery & Session Lifecycle
 | Tool | Description |
 |---|---|
-| `neost_info` | Report discovered `neost-headless` / AppImage, version, ROMs, profiles, `mtools`, and limits |
-| `session_start` | Start an isolated headless session (auto-clones `acsi_source`; sets `keyboard_layout` via explicit arg > profile > TOS ROM `os_conf` > `us`) |
-| `session_list` | List active sessions with frame count, machine/ROM, uptime, and artifact directory |
+| `session_start` | Start an isolated headless session (pass `path` from `disk_clone`/`disk_create_ahdi` as `acsi_source` — auto-cloned into `cloned_disk`; sets `keyboard_layout` via explicit arg > profile > TOS ROM `os_conf` > `us`) |
 | `session_close` | Send `quit`, verify zero exit status, release slot (keeps artifacts unless `delete_artifacts=True`) |
+| `session_list` | List active sessions with frame count, machine/ROM, uptime, and artifact directory |
+| `neost_info` | Report discovered `neost-headless` / AppImage, version, ROMs, profiles, `mtools`, and limits |
 
 ### 2. Execution & State Slots
 | Tool | Description |
 |---|---|
-| `run_frames` | Advance `count` frames (bounded by `max_run_frames`) and return `Observation` |
 | `run_until_stable` | Advance in `step`-frame chunks until screen hash stays unchanged for `stable_steps` steps (optional `return_image=True` PNG and `grid=True`/`grid_step` overlay) |
 | `run_until_change` | Advance in `step`-frame chunks until screen hash differs from the starting frame (optional `return_image=True` PNG and `grid=True`/`grid_step` overlay) |
-| `observe` | Query current `Observation` (`frame`, `screen` hash, optional `ram` hash and `probes`) |
+| `run_frames` | Advance `count` frames (bounded by `max_run_frames`) and return normalized `Observation` |
+| `observe` | Query current `Observation` (`frame`, `screen_hash`, legacy `screen`, optional `ram` and `probes`) |
 | `save_state` | Snapshot machine RAM/device state to an in-memory slot (does **not** snapshot disk media) |
 | `load_state` | Restore machine RAM/device state from an in-memory slot |
-| `export_state` | Export an in-memory state slot to a file inside `artifact_root` |
+| `export_state` | Export an in-memory state slot to a file inside `artifact_root` (overwrites existing target file) |
 | `import_state` | Import a state file into an in-memory slot |
 
-### 3. Input
+### 3. Input (Primary & Advanced)
 | Tool | Description |
 |---|---|
-| `calibrate_mouse` | Sweep IKBD mouse to bottom-left origin (auto-detects live screen size when both `width` and `height` are omitted; single dimension defaults the other to `640` / `400`) |
-| `mouse_move` | Move to absolute `(x, y)` coordinates (bounds-checked; lazy auto-calibration when `auto_calibrate=True`) |
-| `mouse_move_rel` | Move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
 | `mouse_click` | Optional move to `(x, y)` + click (`button`: `1`/`"left"`, `2`/`"right"`, `3`/`"both"`; `clicks=2` + `gap_frames` for double-click; lazy `auto_calibrate`) |
 | `mouse_drag` | Move to `(x1, y1)`, hold `button` (`1`/`"left"`, `2`/`"right"`, `3`/`"both"`), drag smoothly to `(x2, y2)`, and release (lazy `auto_calibrate`) |
-| `key_press` | Press/release either raw `scancode` (`1..127`) or named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.; `layout` defaults to the session's `keyboard_layout`) |
-| `key_chord` | Hold a sequence of raw Atari ST scancodes (`1..127`) together, then release in reverse |
+| `mouse_move` | Move to absolute `(x, y)` coordinates (bounds-checked; lazy `auto_calibrate`) |
+| `key_press` | Press/release either named `key` (`Return`, `F1`, `Up`, `Ctrl+C`, etc.) or raw `scancode` (`1..127`); `layout` defaults to the session's `keyboard_layout` |
 | `type_text` | Type literal text mapped to ST scancodes (`layout` defaults to the session's `keyboard_layout`: explicit `session_start` > profile > TOS ROM `os_conf` > `us`; override with `us`, `uk`, `de`) |
-| `joy_set` | Set port 1 (and optional port 0) Atari joystick bitmask (`0..255`) |
-| `play_script` | Execute a raw NeoST `play` input script |
+| `calibrate_mouse` | *Advanced:* manually sweep IKBD mouse to bottom-left origin (auto-detects live screen size when both `width` and `height` are omitted; single dimension defaults the other to `640` / `400`; returns `width`/`height`/`screen_size`/`screen_hash` plus legacy `screen: [w, h]`) |
+| `mouse_move_rel` | *Advanced:* move relatively by `(dx, dy)` in small IKBD steps (`step=8`) |
+| `key_chord` | *Advanced:* hold a sequence of raw Atari ST scancodes (`1..127`) together, then release in reverse |
+| `joy_set` | *Advanced:* set port 1 (and optional port 0) Atari joystick bitmask (`0..255`) |
+| `play_script` | *Advanced:* execute a raw NeoST `play` input script |
 
 ### 4. Inspection & Vision
 | Tool | Description |
 |---|---|
-| `screenshot` | Capture raw P6 PPM + PNG and return MCP `ImageContent` (`image/png`) + metadata (set `grid=True`, `grid_step=50` for a separate `screenshots-grid/` coordinate overlay without altering raw `.ppm`/`.png`) |
-| `diff_screenshots` | Pixel diff count, inclusive bounding box, and optional region check between two PPMs |
+| `screenshot` | Capture raw P6 PPM + PNG artifacts (even when `return_image=False`) and optionally return MCP `ImageContent` (`image/png`) + metadata (set `grid=True`, `grid_step=50` for a separate `screenshots-grid/` overlay without altering raw `.ppm`/`.png`) |
+| `diff_screenshots` | Compare two P6 PPMs: use half-open `region=[left, top, right, bottom]` to filter pixel counts/inclusive `bbox` inside a box, or `expected_region=[left, top, right, bottom]` for a full-frame containment check (`inside_expected_region`) proving nothing changed outside the box |
 | `peek` | Read `1..4096` bytes of guest RAM (`0..0xFFFFFF`) as hex + printable ASCII preview |
 | `probe_add` | Register a 1/2/4-byte memory probe included in every subsequent `Observation` |
 | `read_logs` | Tail `diagnostics.log` or `protocol.log` (works for active and recently closed/dead sessions) |
 
 ### 5. Media & Disk Preparation
+Disk handoff: `disk_create_ahdi` and `disk_clone` return `path` (also `image_path`) and `partition_offset` to pass as `image_path` to `disk_*` tools and as `acsi_source` to `session_start`. `session_start` clones `acsi_source` into a per-session `cloned_disk` — after `session_close`, pass `cloned_disk` as `image_path` to `disk_ls` / `disk_copy_out`. When a clone or session targeted a non-default partition via an explicit `partition_offset`, pass that same `partition_offset` to subsequent `disk_*` calls so they inspect or modify the same partition instead of re-running auto-detection.
+
 | Tool | Description |
 |---|---|
-| `disk_create_ahdi` | Create a disposable non-bootable Atari AHDI + FAT16 ACSI image inside `artifact_root` |
-| `disk_clone` | Atomically clone a disk image into `artifact_root` (reflink when supported) and register it writable |
-| `disk_ls` | List files inside a FAT image via `mtools` (read-only; `guest_path` must use `::` prefix) |
-| `disk_copy_in` | Copy a host file into a tracked cloned disk image |
-| `disk_copy_out` | Extract a guest file from a disk image to an explicit local file path (read-only on image) |
+| `disk_create_ahdi` | Create a disposable non-bootable Atari AHDI + FAT16 ACSI image inside `artifact_root` (returns `path` / `image_path` and `partition_offset`) |
+| `disk_clone` | Atomically clone a disk image into `artifact_root` (reflink when supported) and register it writable (returns `path` / `image_path` and `partition_offset`) |
+| `disk_ls` | List files inside a FAT image via `mtools` (read-only; `guest_path` must use `::` prefix; returns the effective `partition_offset`, including when auto-detected) |
+| `disk_copy_in` | Copy a host file into a tracked cloned disk image (may overwrite target `guest_path`) |
+| `disk_copy_out` | Extract a guest file from a disk image to an explicit host `local_path` (read-only on image; may overwrite existing host file) |
 | `disk_mkdir` | Create a directory inside a tracked cloned disk image |
 | `disk_remove` | Remove a file or directory tree inside a tracked cloned disk image |
 | `floppy_insert` | Clone a floppy image into `<session>/floppies/` and insert into drive A or B |

@@ -83,6 +83,43 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 names = {tool.name for tool in listed.tools}
                 self.assertEqual(names, EXPECTED_TOOLS)
 
+                # Verify MCP tool annotations distinguish read-only, host-writing, and destructive tools.
+                by_name = {tool.name: tool for tool in listed.tools}
+                expected_read_only = {
+                    "neost_info",
+                    "session_list",
+                    "observe",
+                    "peek",
+                    "read_logs",
+                    "diff_screenshots",
+                    "disk_ls",
+                }
+                for name, tool in by_name.items():
+                    self.assertIsNotNone(tool.annotations, f"missing annotations on {name}")
+                    assert tool.annotations is not None
+                    self.assertIs(tool.annotations.open_world_hint, False)
+                    if name in expected_read_only:
+                        self.assertIs(tool.annotations.read_only_hint, True, name)
+                        self.assertIs(tool.annotations.destructive_hint, False, name)
+                    else:
+                        self.assertIs(tool.annotations.read_only_hint, False, name)
+                # Host-writing / destructive specifics called out in issue #18:
+                assert by_name["screenshot"].annotations is not None
+                self.assertIs(by_name["screenshot"].annotations.read_only_hint, False)
+                self.assertIs(by_name["screenshot"].annotations.destructive_hint, False)
+                for destructive_name in (
+                    "disk_copy_out",
+                    "disk_copy_in",
+                    "disk_remove",
+                    "export_state",
+                    "load_state",
+                    "session_close",
+                ):
+                    annot = by_name[destructive_name].annotations
+                    assert annot is not None
+                    self.assertIs(annot.read_only_hint, False, destructive_name)
+                    self.assertIs(annot.destructive_hint, True, destructive_name)
+
                 # 1. Discovery
                 info_res = await client.call_tool("neost_info", {})
                 self.assertFalse(info_res.is_error)
@@ -227,6 +264,12 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertTrue(Path(shot1_meta["ppm_path"]).is_file())
                 self.assertTrue(Path(shot1_meta["png_path"]).is_file())
                 self.assertNotIn("grid_png_path", shot1_meta)
+                self.assertEqual(
+                    shot1_meta["screen_size"],
+                    [shot1_meta["width"], shot1_meta["height"]],
+                )
+                self.assertEqual(shot1_meta["screen_hash"], shot1_meta["screen"])
+                self.assertIsInstance(shot1_meta["screen_hash"], str)
 
                 # Capture a gridded screenshot at the exact same frame: raw PPM & PNG stay
                 # identical to boot.ppm/boot.png while grid_png_path & ImageContent carry the overlay.
@@ -412,9 +455,23 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertFalse(auto_cal.is_error)
                 assert auto_cal.structured_content is not None
                 self.assertEqual(
+                    auto_cal.structured_content["width"], shot1_meta["width"]
+                )
+                self.assertEqual(
+                    auto_cal.structured_content["height"], shot1_meta["height"]
+                )
+                self.assertEqual(
+                    auto_cal.structured_content["screen_size"],
+                    [shot1_meta["width"], shot1_meta["height"]],
+                )
+                # Legacy screen alias remains [w, h] while screen_hash carries the framebuffer hash.
+                self.assertEqual(
                     auto_cal.structured_content["screen"],
                     [shot1_meta["width"], shot1_meta["height"]],
                 )
+                self.assertIsInstance(auto_cal.structured_content["screen_hash"], str)
+                self.assertEqual(len(auto_cal.structured_content["screen_hash"]), 16)
+                self.assertIn("vec0", auto_cal.structured_content["probes"])
                 self.assertEqual(
                     auto_cal.structured_content["origin"],
                     [0, shot1_meta["height"] - 1],
@@ -457,6 +514,11 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert mv_res.structured_content is not None
                 self.assertEqual(mv_res.structured_content["position"], [100, 50])
                 self.assertFalse(mv_res.structured_content["auto_calibrated"])
+                self.assertEqual(
+                    mv_res.structured_content["screen_hash"],
+                    mv_res.structured_content["screen"],
+                )
+                self.assertIn("vec0", mv_res.structured_content["probes"])
 
                 rel_res = await client.call_tool(
                     "mouse_move_rel", {"session_id": sid, "dx": 8, "dy": -8}
@@ -464,6 +526,11 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertFalse(rel_res.is_error)
                 assert rel_res.structured_content is not None
                 self.assertEqual(rel_res.structured_content["position"], [108, 42])
+                self.assertEqual(
+                    rel_res.structured_content["screen_hash"],
+                    rel_res.structured_content["screen"],
+                )
+                self.assertIn("vec0", rel_res.structured_content["probes"])
 
                 click_res = await client.call_tool(
                     "mouse_click", {"session_id": sid, "x": 120, "y": 60, "button": 1}
@@ -472,6 +539,11 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert click_res.structured_content is not None
                 self.assertEqual(click_res.structured_content["position"], [120, 60])
                 self.assertFalse(click_res.structured_content["auto_calibrated"])
+                self.assertEqual(
+                    click_res.structured_content["screen_hash"],
+                    click_res.structured_content["screen"],
+                )
+                self.assertIn("vec0", click_res.structured_content["probes"])
 
                 kp1 = await client.call_tool(
                     "key_press", {"session_id": sid, "scancode": 0x1E, "frames": 1}
@@ -635,7 +707,31 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     self.assertFalse(ahdi_res.is_error)
                     assert ahdi_res.structured_content is not None
                     self.assertEqual(ahdi_res.structured_content["partition_offset"], 512)
-                    self.assertTrue(Path(ahdi_res.structured_content["path"]).is_file())
+                    self.assertEqual(
+                        ahdi_res.structured_content["image_path"],
+                        ahdi_res.structured_content["path"],
+                    )
+                    ahdi_path = ahdi_res.structured_content["path"]
+                    self.assertTrue(Path(ahdi_path).is_file())
+
+                    # disk_ls reports effective auto-detected offset when omitted and honors explicit offset.
+                    ls_ok = SimpleNamespace(returncode=0, stdout="APP      PRG\n")
+                    with mock.patch("neost_mcp.core.image.run", return_value=ls_ok) as mdir_mock:
+                        ls_auto = await client.call_tool(
+                            "disk_ls", {"image_path": ahdi_path}
+                        )
+                        self.assertFalse(ls_auto.is_error)
+                        assert ls_auto.structured_content is not None
+                        self.assertEqual(ls_auto.structured_content["partition_offset"], 512)
+                        self.assertIn(f"{ahdi_path}@@512", mdir_mock.call_args.args[0])
+
+                        ls_explicit = await client.call_tool(
+                            "disk_ls", {"image_path": ahdi_path, "partition_offset": 1024}
+                        )
+                        self.assertFalse(ls_explicit.is_error)
+                        assert ls_explicit.structured_content is not None
+                        self.assertEqual(ls_explicit.structured_content["partition_offset"], 1024)
+                        self.assertIn(f"{ahdi_path}@@1024", mdir_mock.call_args.args[0])
 
                     # Clone into artifact_root and mutate safely.
                     clone_res = await client.call_tool(
@@ -644,6 +740,7 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     self.assertFalse(clone_res.is_error)
                     assert clone_res.structured_content is not None
                     cloned_path = clone_res.structured_content["path"]
+                    self.assertEqual(clone_res.structured_content["image_path"], cloned_path)
 
                     # Alternate mtools drive letter is rejected.
                     bad_drive = await client.call_tool(
@@ -773,6 +870,113 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(after["frame"], start_frame)
 
                 await client.call_tool("session_close", {"session_id": sid})
+
+        anyio.run(_scenario)
+
+    def test_diff_screenshots_filtering_vs_full_frame_containment(self):
+        async def _scenario() -> None:
+            width, height = 32, 32
+
+            def write_rgb_ppm(path: Path, changed: list[tuple[int, int]]) -> None:
+                buf = bytearray(width * height * 3)
+                for px, py in changed:
+                    off = (py * width + px) * 3
+                    buf[off:off + 3] = b"\xff\xff\xff"
+                path.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + bytes(buf))
+
+            base = self.root / "base.ppm"
+            inside_only = self.root / "inside_only.ppm"
+            both = self.root / "inside_and_outside.ppm"
+            write_rgb_ppm(base, [])
+            write_rgb_ppm(inside_only, [(12, 12)])
+            write_rgb_ppm(both, [(12, 12), (25, 25)])
+
+            box = [10, 10, 20, 20]
+            cfg = Config(artifact_root=self.artifact_root)
+            server = create_server(config=cfg)
+            async with Client(server) as client:
+                # 1. Changes both inside and outside:
+                #    - region=... counts ONLY inside changes (no misleading inside_region).
+                filtered = await client.call_tool(
+                    "diff_screenshots",
+                    {"first_path": str(base), "second_path": str(both), "region": box},
+                )
+                self.assertFalse(filtered.is_error)
+                assert filtered.structured_content is not None
+                self.assertEqual(filtered.structured_content["diff_pixels"], 1)
+                self.assertFalse(filtered.structured_content["identical"])
+                self.assertEqual(filtered.structured_content["bbox"], [12, 12, 12, 12])
+                self.assertEqual(filtered.structured_content["region"], box)
+                self.assertNotIn("inside_region", filtered.structured_content)
+
+                #    - expected_region=... scans full frame and FAILS containment.
+                contained_fail = await client.call_tool(
+                    "diff_screenshots",
+                    {"first_path": str(base), "second_path": str(both), "expected_region": box},
+                )
+                self.assertFalse(contained_fail.is_error)
+                assert contained_fail.structured_content is not None
+                self.assertEqual(contained_fail.structured_content["diff_pixels"], 2)
+                self.assertEqual(contained_fail.structured_content["bbox"], [12, 12, 25, 25])
+                self.assertEqual(contained_fail.structured_content["expected_region"], box)
+                self.assertFalse(contained_fail.structured_content["inside_expected_region"])
+
+                #    - Combined region + expected_region reads each PPM only once and reports
+                #      filtered count AND full-frame failure consistently.
+                from neost_mcp.core.screen import read_ppm as real_read_ppm
+                with mock.patch("neost_mcp.server.read_ppm", wraps=real_read_ppm) as read_spy:
+                    combined = await client.call_tool(
+                        "diff_screenshots",
+                        {
+                            "first_path": str(base),
+                            "second_path": str(both),
+                            "region": box,
+                            "expected_region": box,
+                        },
+                    )
+                self.assertEqual(read_spy.call_count, 2)
+                self.assertFalse(combined.is_error)
+                assert combined.structured_content is not None
+                self.assertEqual(combined.structured_content["diff_pixels"], 1)
+                self.assertEqual(combined.structured_content["bbox"], [12, 12, 12, 12])
+                self.assertEqual(combined.structured_content["full_diff_pixels"], 2)
+                self.assertEqual(combined.structured_content["full_bbox"], [12, 12, 25, 25])
+                self.assertFalse(combined.structured_content["inside_expected_region"])
+
+                # 2. Inside-only change passes full-frame containment.
+                contained_ok = await client.call_tool(
+                    "diff_screenshots",
+                    {"first_path": str(base), "second_path": str(inside_only), "expected_region": box},
+                )
+                self.assertFalse(contained_ok.is_error)
+                assert contained_ok.structured_content is not None
+                self.assertEqual(contained_ok.structured_content["diff_pixels"], 1)
+                self.assertFalse(contained_ok.structured_content["identical"])
+                self.assertEqual(contained_ok.structured_content["bbox"], [12, 12, 12, 12])
+                self.assertTrue(contained_ok.structured_content["inside_expected_region"])
+
+                # 3. No-change (identical) passes full-frame containment.
+                no_change = await client.call_tool(
+                    "diff_screenshots",
+                    {"first_path": str(base), "second_path": str(base), "expected_region": box},
+                )
+                self.assertFalse(no_change.is_error)
+                assert no_change.structured_content is not None
+                self.assertEqual(no_change.structured_content["diff_pixels"], 0)
+                self.assertTrue(no_change.structured_content["identical"])
+                self.assertIsNone(no_change.structured_content["bbox"])
+                self.assertTrue(no_change.structured_content["inside_expected_region"])
+
+                # 4. Invalid negative/inverted region or expected_region returns tool error.
+                bad_expected = await client.call_tool(
+                    "diff_screenshots",
+                    {
+                        "first_path": str(base),
+                        "second_path": str(base),
+                        "expected_region": [-1, 0, 10, 10],
+                    },
+                )
+                self.assertTrue(bad_expected.is_error)
 
         anyio.run(_scenario)
 

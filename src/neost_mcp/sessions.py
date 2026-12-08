@@ -1193,6 +1193,20 @@ class SessionManager:
             cloned_from=tracked.cloned_from,
         )
 
+    def disk_ls_info(
+        self,
+        image_path: Path | str,
+        guest_path: str = "::/",
+        *,
+        partition_offset: int | None = None,
+    ) -> tuple[Path, int, str]:
+        """List files in a disk image (read-only) and return ``(path, effective_offset, listing)``."""
+        path = Path(image_path).expanduser().resolve()
+        if not path.is_file():
+            raise RuntimeError(f"disk image not found: {path}")
+        image = DiskImage(path, partition_offset=partition_offset)
+        return path, image.partition_offset, image.list_dir(guest_path)
+
     def disk_ls(
         self,
         image_path: Path | str,
@@ -1201,10 +1215,10 @@ class SessionManager:
         partition_offset: int | None = None,
     ) -> str:
         """List files in a disk image (read-only)."""
-        path = Path(image_path).expanduser().resolve()
-        if not path.is_file():
-            raise RuntimeError(f"disk image not found: {path}")
-        return DiskImage(path, partition_offset=partition_offset).list_dir(guest_path)
+        _, _, listing = self.disk_ls_info(
+            image_path, guest_path, partition_offset=partition_offset
+        )
+        return listing
 
     def disk_copy_out(
         self,
