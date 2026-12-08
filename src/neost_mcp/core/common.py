@@ -182,8 +182,9 @@ def resolve_rom(explicit: Path | str | None = None,
     - An existing file path is returned directly.
     - A bare filename (e.g. ``"etos192us.img"``) is also looked up in
       ``rom_dir`` / ``NEOST_ROM_DIR`` and ``app_root/usr/roms``.
-    If ``explicit`` is ``None``, defaults to the bundled EmuTOS ROM under
-    ``app_root``.
+    If ``explicit`` is ``None``, resolves ``etos192us.img`` with the same
+    precedence (``rom_dir`` / ``NEOST_ROM_DIR`` first, then
+    ``app_root/usr/roms``).
     """
     if explicit is not None:
         candidate = Path(explicit).expanduser()
@@ -195,10 +196,13 @@ def resolve_rom(explicit: Path | str | None = None,
                 return discovered[candidate.name]
         raise RuntimeError(f"TOS ROM unavailable: {explicit}")
 
-    rom = Path(app_root) / "usr" / "roms" / DEFAULT_BUNDLED_ROM if app_root else None
-    if rom is None or not rom.expanduser().is_file():
-        raise RuntimeError("TOS ROM unavailable; pass a ROM path or use the NeoST AppImage")
-    return rom.expanduser().resolve()
+    discovered = discover_roms(app_root=app_root, rom_dir=rom_dir)
+    if DEFAULT_BUNDLED_ROM in discovered:
+        return discovered[DEFAULT_BUNDLED_ROM]
+    raise RuntimeError(
+        f"TOS ROM unavailable ({DEFAULT_BUNDLED_ROM} not found); "
+        "pass a ROM path, set NEOST_ROM_DIR, or use the NeoST AppImage"
+    )
 
 
 def mtools_available() -> dict[str, str | None]:

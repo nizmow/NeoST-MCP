@@ -236,7 +236,25 @@ class HostTests(unittest.TestCase):
         host = self.host()
         with mock.patch.object(DiskImage, "require_paths") as req:
             image = host.prepare_image(source, require_paths=["::/AUTO"])
-        self.assertEqual(image.path, self.root / "artifacts/disk.img")
+        self.assertEqual(image.path, (self.root / "artifacts/disk.img").resolve())
+        self.assertEqual(image.path.read_bytes(), b"disk-bytes")
+        req.assert_called_once_with(["::/AUTO"])
+
+    def test_prepare_image_canonicalizes_path_under_symlinked_root(self):
+        real_dir = self.root / "real"
+        real_dir.mkdir()
+        link_dir = self.root / "var-link"
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+        source = link_dir / "master.img"
+        source.write_bytes(b"disk-bytes")
+        host = NeoSTHost(
+            link_dir / "neost-headless",
+            link_dir / "tos.img",
+            link_dir / "artifacts",
+        )
+        with mock.patch.object(DiskImage, "require_paths") as req:
+            image = host.prepare_image(source, require_paths=["::/AUTO"])
+        self.assertEqual(image.path, (link_dir / "artifacts/disk.img").resolve())
         self.assertEqual(image.path.read_bytes(), b"disk-bytes")
         req.assert_called_once_with(["::/AUTO"])
 

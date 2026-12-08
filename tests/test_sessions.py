@@ -624,6 +624,28 @@ class SessionManagerTests(unittest.TestCase):
         finally:
             manager.shutdown()
 
+    def test_start_session_resolves_default_rom_from_rom_dir_without_appimage(self):
+        source_bin = self.root / "build/neost-headless"
+        source_bin.parent.mkdir(parents=True)
+        source_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        rom_dir = self.root / "custom-roms"
+        rom_dir.mkdir()
+        default_rom = rom_dir / "etos192us.img"
+        default_rom.write_bytes(b"custom-emutos")
+
+        cfg = Config(
+            headless=source_bin,
+            rom_dir=rom_dir,
+            artifact_root=self.artifact_root,
+        )
+        manager = SessionManager(cfg, start_reaper=False, register_atexit=False)
+        try:
+            started = manager.start_session(profile="emutos-st")
+            self.assertEqual(started["rom"], str(default_rom.resolve()))
+            manager.close_session(started["session_id"])
+        finally:
+            manager.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

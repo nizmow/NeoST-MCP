@@ -310,7 +310,26 @@ class DiskImageTests(unittest.TestCase):
                     local, "::/GEMSYS/START/APP.PRG")
             command = invoke.call_args.args[0]
             self.assertIn("disk.img@@1024", command)
-            self.assertIn(str(local), command)
+            self.assertIn(str(local.resolve()), command)
+            self.assertIn("::/GEMSYS/START/APP.PRG", command)
+            invoke.assert_called_once()
+
+    def test_copy_in_canonicalizes_local_path_under_symlinked_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real_dir = root / "real"
+            real_dir.mkdir()
+            link_dir = root / "var-link"
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+            local = link_dir / "APP.PRG"
+            local.write_bytes(b"binary")
+            success = SimpleNamespace(returncode=0, stdout="")
+            with mock.patch("neost_mcp.core.image.run", return_value=success) as invoke:
+                DiskImage(Path("disk.img"), 1024).copy_in(
+                    local, "::/GEMSYS/START/APP.PRG")
+            command = invoke.call_args.args[0]
+            self.assertIn("disk.img@@1024", command)
+            self.assertIn(str(local.resolve()), command)
             self.assertIn("::/GEMSYS/START/APP.PRG", command)
             invoke.assert_called_once()
 
