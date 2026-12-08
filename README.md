@@ -11,7 +11,7 @@ A local **Model Context Protocol (MCP)** server (`neost-mcp`) and reusable pure-
 
 ### 2. Add `neost-mcp` to your MCP client with `uvx`
 
-Run directly from GitHub without cloning the repo (pin `@v0.2.0[mcp]` for reproducible runs, or omit `@v0.2.0` to track `main`; the `[mcp]` extra installs the MCP server dependencies):
+Run directly from GitHub without cloning the repo (pin `@v0.3.0[mcp]` for reproducible runs, or omit `@v0.3.0` to track `main`; the `[mcp]` extra installs the MCP server dependencies):
 
 **Antigravity (`~/.gemini/config/mcp_config.json`) / Claude Desktop / Cursor:**
 
@@ -22,7 +22,7 @@ Run directly from GitHub without cloning the repo (pin `@v0.2.0[mcp]` for reprod
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/nizmow/NeoST-MCP@v0.2.0[mcp]",
+        "git+https://github.com/nizmow/NeoST-MCP@v0.3.0[mcp]",
         "neost-mcp"
       ],
       "env": {
@@ -38,7 +38,7 @@ Run directly from GitHub without cloning the repo (pin `@v0.2.0[mcp]` for reprod
 **Claude Code:**
 
 ```bash
-claude mcp add neost -- uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.2.0[mcp]' neost-mcp
+claude mcp add neost -- uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.3.0[mcp]' neost-mcp
 ```
 
 **Python CI / Test Harnesses (zero dependencies):**
@@ -46,9 +46,9 @@ claude mcp add neost -- uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.2
 Installing without `[mcp]` pulls **zero third-party packages** — only pure-stdlib `neost_mcp.core`, `keymap`, `config`, and `sessions`:
 
 ```bash
-pip install git+https://github.com/nizmow/NeoST-MCP@v0.2.0
+pip install git+https://github.com/nizmow/NeoST-MCP@v0.3.0
 # or with uv:
-uv add git+https://github.com/nizmow/NeoST-MCP@v0.2.0
+uv add git+https://github.com/nizmow/NeoST-MCP@v0.3.0
 ```
 
 ### 3. Default Workflow (Verify it works)

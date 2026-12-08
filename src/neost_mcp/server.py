@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 _MCP_INSTALL_HINT = (
     "neost-mcp server requires the optional 'mcp' extra.\n"
     "Run with:\n"
-    "  uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.2.0[mcp]' neost-mcp\n"
+    "  uvx --from 'git+https://github.com/nizmow/NeoST-MCP@v0.3.0[mcp]' neost-mcp\n"
     "or install:\n"
     "  pip install 'neost-mcp[mcp]'"
 )
