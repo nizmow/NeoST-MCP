@@ -12,10 +12,14 @@ from neost_mcp.core.screen import (
     bbox_inside,
     diff_stats,
     encode_png,
+    overlay_coordinate_grid,
+    ppm_to_grid_png,
+    ppm_to_grid_png_bytes,
     ppm_to_png,
     ppm_to_png_bytes,
     read_ppm,
     read_ppm_dimensions,
+    validate_grid_step,
 )
 
 
@@ -149,6 +153,76 @@ class ScreenTests(unittest.TestCase):
             bad.write_bytes(b"P5\n640 400\n255\n")
             with self.assertRaisesRegex(RuntimeError, "unsupported NeoST screenshot"):
                 read_ppm_dimensions(bad)
+
+    def test_overlay_coordinate_grid_draws_lines_labels_and_preserves_input(self):
+        width, height = 120, 80
+        raw = bytes([255, 255, 255]) * (width * height)
+        annotated = overlay_coordinate_grid(width, height, raw, step=50)
+        self.assertEqual(len(annotated), len(raw))
+        self.assertNotEqual(annotated, raw)
+
+        def pixel(buf: bytes, x: int, y: int) -> tuple[int, int, int]:
+            off = (y * width + x) * 3
+            return buf[off], buf[off + 1], buf[off + 2]
+
+        # Non-grid interior pixel remains untouched.
+        self.assertEqual(pixel(annotated, 75, 75), (255, 255, 255))
+
+        # Single vertical/horizontal grid line pixels are alpha-blended crimson.
+        line_px = pixel(annotated, 50, 40)
+        self.assertEqual(line_px, pixel(annotated, 30, 50))
+        self.assertEqual(line_px, (242, 179, 179))
+
+        # Grid intersection is blended twice for stronger crosshair contrast.
+        cross_px = pixel(annotated, 50, 50)
+        self.assertLess(cross_px[1], line_px[1])
+        self.assertLess(cross_px[2], line_px[2])
+
+        # Axis label pills near (2, 2), (52, 2), and (2, 52) contain bright glyph pixels.
+        for bx, by, bw, bh in ((2, 2, 7, 9), (52, 2, 13, 9), (2, 52, 13, 9)):
+            region_pixels = {
+                pixel(annotated, x, y)
+                for y in range(by, by + bh)
+                for x in range(bx, bx + bw)
+            }
+            self.assertIn((255, 240, 96), region_pixels)
+
+    def test_overlay_coordinate_grid_handles_small_images_and_validates_args(self):
+        tiny = bytes([0, 0, 0]) * (10 * 10)
+        out = overlay_coordinate_grid(10, 10, tiny, step=8)
+        self.assertEqual(len(out), len(tiny))
+
+        for bad_step in (0, -10, 7, 5000, True, False, "50"):
+            with self.subTest(step=bad_step):
+                with self.assertRaises(ValueError):
+                    validate_grid_step(bad_step)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    overlay_coordinate_grid(10, 10, tiny, step=bad_step)  # type: ignore[arg-type]
+
+        with self.assertRaises(ValueError):
+            overlay_coordinate_grid(0, 10, b"", step=50)
+        with self.assertRaises(ValueError):
+            overlay_coordinate_grid(10, 10, b"\x00" * 3, step=50)
+
+    def test_ppm_to_grid_png_writes_separate_file_and_preserves_ppm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ppm = root / "desktop.ppm"
+            pixels = bytes([255, 255, 255]) * (120 * 80)
+            write_ppm(ppm, pixels, width=120, height=80)
+            original_ppm_bytes = ppm.read_bytes()
+
+            width, height, grid_bytes = ppm_to_grid_png_bytes(ppm, step=50)
+            self.assertEqual((width, height), (120, 80))
+            decoded_w, decoded_h, decoded_rgb = decode_unfiltered_rgb_png(grid_bytes)
+            self.assertEqual((decoded_w, decoded_h), (120, 80))
+            self.assertNotEqual(decoded_rgb, pixels)
+
+            grid_path = ppm_to_grid_png(ppm, step=50)
+            self.assertEqual(grid_path, root / "desktop.grid.png")
+            self.assertEqual(grid_path.read_bytes(), grid_bytes)
+            # Source PPM is completely untouched.
+            self.assertEqual(ppm.read_bytes(), original_ppm_bytes)
 
 
 if __name__ == "__main__":

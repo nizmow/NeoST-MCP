@@ -141,15 +141,26 @@ class MCPServerIntegrationTests(unittest.TestCase):
                         "stable_steps": 2,
                         "max_frames": 600,
                         "return_image": True,
+                        "grid": True,
+                        "grid_step": 50,
                     },
                 )
                 self.assertFalse(stable_res.is_error)
                 self.assertEqual(len(stable_res.content), 2)
                 self.assertIsInstance(stable_res.content[1], types.ImageContent)
+                stable_img = stable_res.content[1]
+                assert isinstance(stable_img, types.ImageContent)
                 assert stable_res.structured_content is not None
                 self.assertTrue(stable_res.structured_content["stable"])
                 self.assertGreaterEqual(stable_res.structured_content["frames_advanced"], 30)
-                self.assertTrue(Path(stable_res.structured_content["png_path"]).is_file())
+                self.assertTrue(stable_res.structured_content["grid"])
+                self.assertEqual(stable_res.structured_content["grid_step"], 50)
+                stable_raw_png = Path(stable_res.structured_content["png_path"])
+                stable_grid_png = Path(stable_res.structured_content["grid_png_path"])
+                self.assertTrue(stable_raw_png.is_file())
+                self.assertTrue(stable_grid_png.is_file())
+                self.assertNotEqual(stable_raw_png.read_bytes(), stable_grid_png.read_bytes())
+                self.assertEqual(base64.b64decode(stable_img.data), stable_grid_png.read_bytes())
 
                 # Verify default return_image=False omits ImageContent and does not write a screenshot
                 stable_no_img = await client.call_tool(
@@ -160,6 +171,26 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(len(stable_no_img.content), 1)
                 assert stable_no_img.structured_content is not None
                 self.assertNotIn("png_path", stable_no_img.structured_content)
+
+                # Verify grid=True with return_image=False on run_until_change writes .grid.png without attaching ImageContent
+                change_grid_only = await client.call_tool(
+                    "run_until_change",
+                    {
+                        "session_id": sid,
+                        "step": 15,
+                        "max_frames": 15,
+                        "return_image": False,
+                        "grid": True,
+                        "grid_step": 64,
+                    },
+                )
+                self.assertFalse(change_grid_only.is_error)
+                self.assertEqual(len(change_grid_only.content), 1)
+                assert change_grid_only.structured_content is not None
+                self.assertTrue(change_grid_only.structured_content["grid"])
+                self.assertEqual(change_grid_only.structured_content["grid_step"], 64)
+                self.assertTrue(Path(change_grid_only.structured_content["grid_png_path"]).is_file())
+                self.assertTrue(Path(change_grid_only.structured_content["ppm_path"]).is_file())
 
                 # Reject path traversal in screenshot_name before advancing frames
                 bad_wait_name = await client.call_tool(
@@ -195,6 +226,51 @@ class MCPServerIntegrationTests(unittest.TestCase):
                 assert shot1_meta is not None
                 self.assertTrue(Path(shot1_meta["ppm_path"]).is_file())
                 self.assertTrue(Path(shot1_meta["png_path"]).is_file())
+                self.assertNotIn("grid_png_path", shot1_meta)
+
+                # Capture a gridded screenshot at the exact same frame: raw PPM & PNG stay
+                # identical to boot.ppm/boot.png while grid_png_path & ImageContent carry the overlay.
+                grid_shot_res = await client.call_tool(
+                    "screenshot",
+                    {
+                        "session_id": sid,
+                        "name": "boot-grid.ppm",
+                        "return_image": True,
+                        "grid": True,
+                        "grid_step": 40,
+                    },
+                )
+                self.assertFalse(grid_shot_res.is_error)
+                self.assertEqual(len(grid_shot_res.content), 2)
+                grid_img = grid_shot_res.content[1]
+                assert isinstance(grid_img, types.ImageContent)
+                grid_meta = grid_shot_res.structured_content
+                assert grid_meta is not None
+                self.assertTrue(grid_meta["grid"])
+                self.assertEqual(grid_meta["grid_step"], 40)
+                self.assertEqual(grid_meta["screen"], shot1_meta["screen"])
+                grid_ppm_path = Path(grid_meta["ppm_path"])
+                grid_raw_png_path = Path(grid_meta["png_path"])
+                grid_png_path = Path(grid_meta["grid_png_path"])
+                self.assertTrue(grid_ppm_path.is_file())
+                self.assertTrue(grid_raw_png_path.is_file())
+                self.assertTrue(grid_png_path.is_file())
+                self.assertEqual(grid_raw_png_path.read_bytes(), Path(shot1_meta["png_path"]).read_bytes())
+                self.assertNotEqual(grid_png_path.read_bytes(), grid_raw_png_path.read_bytes())
+                self.assertEqual(base64.b64decode(grid_img.data), grid_png_path.read_bytes())
+
+                # diff_screenshots against the raw PPM is unaffected by grid=True.
+                same_diff = await client.call_tool(
+                    "diff_screenshots",
+                    {
+                        "first_path": shot1_meta["ppm_path"],
+                        "second_path": grid_meta["ppm_path"],
+                    },
+                )
+                self.assertFalse(same_diff.is_error)
+                assert same_diff.structured_content is not None
+                self.assertEqual(same_diff.structured_content["diff_pixels"], 0)
+                self.assertTrue(same_diff.structured_content["identical"])
 
                 # 4. Save/load and export/import state
                 save_res = await client.call_tool("save_state", {"session_id": sid, "slot": 1})
@@ -417,6 +493,17 @@ class MCPServerIntegrationTests(unittest.TestCase):
                     "screenshot", {"session_id": sid, "name": "../escape.ppm"}
                 )
                 self.assertTrue(bad_shot.is_error)
+
+                bad_grid_step = await client.call_tool(
+                    "screenshot", {"session_id": sid, "grid": True, "grid_step": 4}
+                )
+                self.assertTrue(bad_grid_step.is_error)
+
+                bad_wait_grid = await client.call_tool(
+                    "run_until_change",
+                    {"session_id": sid, "step": 15, "max_frames": 30, "grid": True, "grid_step": 0},
+                )
+                self.assertTrue(bad_wait_grid.is_error)
 
                 bad_export = await client.call_tool(
                     "export_state",

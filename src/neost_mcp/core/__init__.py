@@ -24,10 +24,14 @@ from .screen import (
     bbox_inside,
     diff_stats,
     encode_png,
+    overlay_coordinate_grid,
+    ppm_to_grid_png,
+    ppm_to_grid_png_bytes,
     ppm_to_png,
     ppm_to_png_bytes,
     read_ppm,
     read_ppm_dimensions,
+    validate_grid_step,
 )
 from .server import (
     NeoSTError,
@@ -61,6 +65,9 @@ __all__ = [
     "encode_png",
     "mtools_available",
     "normalize_mouse_button",
+    "overlay_coordinate_grid",
+    "ppm_to_grid_png",
+    "ppm_to_grid_png_bytes",
     "ppm_to_png",
     "ppm_to_png_bytes",
     "read_ppm",
@@ -70,5 +77,6 @@ __all__ = [
     "run",
     "run_logged",
     "sha256",
+    "validate_grid_step",
     "validate_guest_path",
 ]

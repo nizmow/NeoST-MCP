@@ -119,8 +119,8 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 | Tool | Description |
 |---|---|
 | `run_frames` | Advance `count` frames (bounded by `max_run_frames`) and return `Observation` |
-| `run_until_stable` | Advance in `step`-frame chunks until screen hash stays unchanged for `stable_steps` steps (optional `return_image=True` PNG) |
-| `run_until_change` | Advance in `step`-frame chunks until screen hash differs from the starting frame (optional `return_image=True` PNG) |
+| `run_until_stable` | Advance in `step`-frame chunks until screen hash stays unchanged for `stable_steps` steps (optional `return_image=True` PNG and `grid=True`/`grid_step` overlay) |
+| `run_until_change` | Advance in `step`-frame chunks until screen hash differs from the starting frame (optional `return_image=True` PNG and `grid=True`/`grid_step` overlay) |
 | `observe` | Query current `Observation` (`frame`, `screen` hash, optional `ram` hash and `probes`) |
 | `save_state` | Snapshot machine RAM/device state to an in-memory slot (does **not** snapshot disk media) |
 | `load_state` | Restore machine RAM/device state from an in-memory slot |
@@ -144,7 +144,7 @@ Built-in presets (always available): `emutos-st`, `emutos-ste`, `emutos-mono`, `
 ### 4. Inspection & Vision
 | Tool | Description |
 |---|---|
-| `screenshot` | Capture P6 PPM + PNG and return MCP `ImageContent` (`image/png`) + metadata |
+| `screenshot` | Capture raw P6 PPM + PNG and return MCP `ImageContent` (`image/png`) + metadata (set `grid=True`, `grid_step=50` for a separate `.grid.png` coordinate overlay without altering raw `.ppm`/`.png`) |
 | `diff_screenshots` | Pixel diff count, inclusive bounding box, and optional region check between two PPMs |
 | `peek` | Read `1..4096` bytes of guest RAM (`0..0xFFFFFF`) as hex + printable ASCII preview |
 | `probe_add` | Register a 1/2/4-byte memory probe included in every subsequent `Observation` |

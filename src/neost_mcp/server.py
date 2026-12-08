@@ -33,7 +33,15 @@ except ModuleNotFoundError as _error:
 from . import __version__
 from .config import Config, load_config
 from .core.image import DiskImage
-from .core.screen import Box, bbox_inside, diff_stats, ppm_to_png_bytes
+from .core.screen import (
+    Box,
+    bbox_inside,
+    diff_stats,
+    encode_png,
+    overlay_coordinate_grid,
+    read_ppm,
+    validate_grid_step,
+)
 from .core.server import normalize_mouse_button
 from .sessions import DiskGuardError, SessionManager, SessionRecord
 
@@ -46,8 +54,10 @@ Operational guidelines:
 - Start sessions via session_start (profiles: emutos-st, emutos-ste, emutos-mono,
   emutos-megaste, or explicit machine/mem/mono/rom). Source ACSI disk images are
   always cloned into the session artifact directory and never mutated in place.
-- Advance execution with run_frames and inspect via screenshot (returns PNG),
-  observe, peek, probe_add, or read_logs.
+- Advance execution with run_frames / run_until_stable / run_until_change and
+  inspect via screenshot (returns PNG; pass grid=True for a coordinate-grid
+  overlay on a separate PNG while keeping raw PPM untouched), observe, peek,
+  probe_add, or read_logs.
 - save_state / load_state snapshot machine RAM and device state only — they do
   NOT snapshot disk media.
 - Absolute mouse_move, mouse_click(x, y), and mouse_drag automatically calibrate
@@ -132,13 +142,22 @@ def _parse_region(region: list[int] | None) -> Box | None:
     return (left, top, right, bottom)
 
 
+def _validate_grid_options(grid: bool, grid_step: int) -> None:
+    if not isinstance(grid, bool):
+        raise ValueError("grid must be a boolean")
+    validate_grid_step(grid_step)
+
+
 def _capture_record_screenshot(
     record: SessionRecord,
     *,
     frame: int,
     name: str | None,
+    grid: bool = False,
+    grid_step: int = 50,
 ) -> tuple[dict[str, Any], bytes]:
-    """Capture PPM + PNG inside ``record.artifact_dir/screenshots`` under ``record.lock``."""
+    """Capture raw PPM + PNG (and optional grid-overlaid PNG) under ``record.artifact_dir/screenshots``."""
+    _validate_grid_options(grid, grid_step)
     shots_dir = record.artifact_dir / "screenshots"
     shots_dir.mkdir(parents=True, exist_ok=True)
     if name is None:
@@ -153,18 +172,27 @@ def _capture_record_screenshot(
         ppm_path.parent.mkdir(parents=True, exist_ok=True)
     png_path = ppm_path.with_suffix(".png")
     record.host.server.screenshot(ppm_path)
-    width, height, png_bytes = ppm_to_png_bytes(ppm_path)
+    width, height, rgb = read_ppm(ppm_path)
     record.host.note_screen_size(width, height)
-    png_path.write_bytes(png_bytes)
-    return (
-        {
-            "width": width,
-            "height": height,
-            "ppm_path": str(ppm_path),
-            "png_path": str(png_path),
-        },
-        png_bytes,
-    )
+    raw_png_bytes = encode_png(width, height, rgb)
+    png_path.write_bytes(raw_png_bytes)
+    metadata: dict[str, Any] = {
+        "width": width,
+        "height": height,
+        "ppm_path": str(ppm_path),
+        "png_path": str(png_path),
+    }
+    image_bytes = raw_png_bytes
+    if grid:
+        grid_png_path = ppm_path.with_name(f"{ppm_path.stem}.grid.png")
+        grid_rgb = overlay_coordinate_grid(width, height, rgb, step=grid_step)
+        grid_png_bytes = encode_png(width, height, grid_rgb)
+        grid_png_path.write_bytes(grid_png_bytes)
+        metadata["grid"] = True
+        metadata["grid_step"] = grid_step
+        metadata["grid_png_path"] = str(grid_png_path)
+        image_bytes = grid_png_bytes
+    return metadata, image_bytes
 
 
 def _build_image_tool_result(
@@ -351,6 +379,8 @@ def create_server(
         timeout: float | None = None,
         return_image: bool = False,
         screenshot_name: str | None = None,
+        grid: bool = False,
+        grid_step: int = 50,
     ) -> types.CallToolResult:
         """Advance in ``step``-frame chunks until the screen hash stays identical for ``stable_steps`` consecutive steps.
 
@@ -359,9 +389,13 @@ def create_server(
         If ``max_frames`` is reached without stabilizing (e.g., an animation or
         blinking cursor), returns ``stable: false`` without closing the session.
 
-        Set ``return_image=True`` (and optionally ``screenshot_name``) to
-        capture and return a PNG ``ImageContent`` atomically from the final frame.
+        Set ``return_image=True`` (and optionally ``screenshot_name`` and
+        ``grid=True`` / ``grid_step``) to capture and return a PNG
+        ``ImageContent`` atomically from the final frame. When ``grid=True``,
+        the coordinate grid is drawn onto a separate ``.grid.png`` while
+        keeping the raw ``.ppm`` and ``.png`` untouched.
         """
+        _validate_grid_options(grid, grid_step)
         mgr = _get_manager()
         mgr._validate_step_bounds(
             step=step, stable_steps=stable_steps, max_frames=max_frames, timeout=timeout
@@ -382,9 +416,13 @@ def create_server(
                 timeout=timeout,
             )
             png_bytes: bytes | None = None
-            if return_image or screenshot_name is not None:
+            if return_image or screenshot_name is not None or grid:
                 shot_meta, png_bytes = _capture_record_screenshot(
-                    record, frame=int(result["frame"]), name=screenshot_name
+                    record,
+                    frame=int(result["frame"]),
+                    name=screenshot_name,
+                    grid=grid,
+                    grid_step=grid_step,
                 )
                 result.update(shot_meta)
             return result, png_bytes
@@ -402,6 +440,8 @@ def create_server(
         timeout: float | None = None,
         return_image: bool = False,
         screenshot_name: str | None = None,
+        grid: bool = False,
+        grid_step: int = 50,
     ) -> types.CallToolResult:
         """Advance in ``step``-frame chunks until the screen hash differs from the starting frame.
 
@@ -410,9 +450,13 @@ def create_server(
         ``ram``/``probes``). If ``max_frames`` is reached without a screen
         change, returns ``changed: false`` without closing the session.
 
-        Set ``return_image=True`` (and optionally ``screenshot_name``) to
-        capture and return a PNG ``ImageContent`` atomically from the final frame.
+        Set ``return_image=True`` (and optionally ``screenshot_name`` and
+        ``grid=True`` / ``grid_step``) to capture and return a PNG
+        ``ImageContent`` atomically from the final frame. When ``grid=True``,
+        the coordinate grid is drawn onto a separate ``.grid.png`` while
+        keeping the raw ``.ppm`` and ``.png`` untouched.
         """
+        _validate_grid_options(grid, grid_step)
         mgr = _get_manager()
         mgr._validate_step_bounds(step=step, max_frames=max_frames, timeout=timeout)
 
@@ -430,9 +474,13 @@ def create_server(
                 timeout=timeout,
             )
             png_bytes: bytes | None = None
-            if return_image or screenshot_name is not None:
+            if return_image or screenshot_name is not None or grid:
                 shot_meta, png_bytes = _capture_record_screenshot(
-                    record, frame=int(result["frame"]), name=screenshot_name
+                    record,
+                    frame=int(result["frame"]),
+                    name=screenshot_name,
+                    grid=grid,
+                    grid_step=grid_step,
                 )
                 result.update(shot_meta)
             return result, png_bytes
@@ -828,13 +876,33 @@ def create_server(
         session_id: str,
         name: str | None = None,
         return_image: bool = True,
+        grid: bool = False,
+        grid_step: int = 50,
     ) -> types.CallToolResult:
-        """Capture the current framebuffer as PPM + PNG and optionally return an MCP PNG ``ImageContent``."""
+        """Capture the current framebuffer as PPM + PNG and optionally return an MCP PNG ``ImageContent``.
+
+        When ``grid=True``, draws subtle coordinate grid lines and axis tick
+        labels (every ``grid_step`` pixels, default 50) onto a separate
+        ``.grid.png`` returned in ``ImageContent``, leaving the raw ``.ppm``,
+        raw ``.png``, and ``screen`` hash completely untouched.
+        """
+        _validate_grid_options(grid, grid_step)
+
         def _capture(record: SessionRecord) -> tuple[dict[str, Any], bytes]:
+            if name is not None:
+                _sanitize_relative_path(
+                    record.artifact_dir / "screenshots",
+                    name,
+                    label="screenshot name",
+                )
             obs = record.host.server.observe()
             record.last_observation = obs
             shot_meta, png_bytes = _capture_record_screenshot(
-                record, frame=obs.frame, name=name
+                record,
+                frame=obs.frame,
+                name=name,
+                grid=grid,
+                grid_step=grid_step,
             )
             metadata: dict[str, Any] = {
                 "session_id": session_id,
