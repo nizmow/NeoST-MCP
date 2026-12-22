@@ -6,7 +6,7 @@ A local **Model Context Protocol (MCP)** server (`neost-mcp`) and reusable pure-
 
 ### 1. Prerequisites
 - **[uv](https://docs.astral.sh/uv/)** (`uvx` on your `PATH`)
-- **NeoST `0.6.5`** (`neost-headless` on `PATH`, or the NeoST AppImage)
+- **NeoST `0.7.2`** (`neost-headless` on `PATH`, or the NeoST AppImage)
 - **`mtools`** *(optional — only needed for `disk_*` FAT image tools)*
 
 ### 2. Add `neost-mcp` to your MCP client with `uvx`
@@ -33,7 +33,7 @@ Run directly from GitHub without cloning the repo (pin `@v0.3.0[mcp]` for reprod
 }
 ```
 
-*(Omit `"env"` if `neost-headless` is already on `PATH` or configured in `~/.config/neost-mcp/config.toml`. You can also set `"NEOST_APPIMAGE": "/path/to/NeoST-0.6.5-x86_64.AppImage"` instead of `NEOST_HEADLESS`.)*
+*(Omit `"env"` if `neost-headless` is already on `PATH` or configured in `~/.config/neost-mcp/config.toml`. You can also set `"NEOST_APPIMAGE": "/path/to/NeoST-0.7.2-x86_64.AppImage"` instead of `NEOST_HEADLESS`.)*
 
 **Claude Code:**
 
@@ -70,7 +70,7 @@ NeoST-MCP works with zero configuration (auto-discovering `neost-headless` on `P
 ### Example `~/.config/neost-mcp/config.toml`
 
 ```toml
-headless = "~/.local/share/mise/installs/github-habib256-neost/0.6.5/squashfs-root/usr/bin/neost-headless"
+headless = "~/.local/share/mise/installs/github-habib256-neost/0.7.2/squashfs-root/usr/bin/neost-headless"
 rom_dir = "~/atari/roms"
 artifact_root = "~/.cache/neost-mcp/runs"
 max_sessions = 4
@@ -235,9 +235,18 @@ mkdir -p ~/.agents/skills
 ln -s /path/to/NeoST-MCP/skills/neost-mcp ~/.agents/skills/neost-mcp
 ```
 
+## Upgrading NeoST from 0.6.5
+
+NeoST 0.7.2 cannot restore emulator save states made by 0.6.5 (state format v89 vs. v67).
+Before upgrading, save from inside the Atari application, close the session, and keep a copy
+of the guest disk and the old emulator if you need to return to an old state.
+
+The 68000 CPU core changed between these releases. Start a fresh timing baseline on 0.7.2
+rather than comparing absolute benchmark timings with 0.6.5.
+
 ## Local Development & Tests
 
-With [mise](https://mise.jdx.dev/) (pins Python, `uv`, and NeoST `0.6.5` with AppImage extraction):
+With [mise](https://mise.jdx.dev/) (pins Python, `uv`, and NeoST `0.7.2` with AppImage extraction):
 
 ```bash
 mise install

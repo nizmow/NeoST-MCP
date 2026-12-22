@@ -5,10 +5,10 @@ uv = "latest"
 # The Linux x86-64 AppImage includes the GUI, headless runner and EmuTOS ROMs.
 # Extract once at install time: headless runs must not depend on FUSE.
 [tools."github:habib256/neost"]
-version = "0.6.5"
+version = "0.7.2"
 os = ["linux/x64"]
-asset_pattern = "NeoST-0.6.5-x86_64.AppImage"
-checksum = "sha256:a37c54c65ef882be8ed8cb1f75f87b548692d53bad13849b6244f0e8a24d3af8"
+asset_pattern = "NeoST-0.7.2-x86_64.AppImage"
+checksum = "sha256:be1db8aef2ee08f348f8f274b9e3303516fc578295d1296051b88437a821f689"
 format = "raw"
 bin_path = "squashfs-root/usr/bin"
 postinstall = 'cd "$MISE_TOOL_INSTALL_PATH" && "./squashfs-root/usr/bin/NeoST-$MISE_TOOL_VERSION-x86_64.AppImage" --appimage-extract > /dev/null'
